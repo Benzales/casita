@@ -15,6 +15,11 @@ ranks the active listings, renders `index.html`, renders one detail page per
 listing, copies static assets, captures Open Graph preview PNGs, and serves or
 deploys the result.
 
+Rendering never writes to the database. `publish` and the publisher daemon
+render from a read-only pull of the canonical database, and that copy is thrown
+away rather than pushed back, so a write made here would disappear. Mutations
+belong in the verbs that own a write window, such as `search`.
+
 That makes the sharing surface simple: a static page can be hosted anywhere,
 and the local demo can use Python's `http.server`. The preview images are 1200 x
 630 listing cards: the main listing photo with a compact overlay of price,

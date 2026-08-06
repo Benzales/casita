@@ -47,8 +47,14 @@ details.
 There are two dedup paths:
 
 - `dedupe()` runs in memory during search, before ranking newly scraped results.
-- `deduplicate_db()` runs before rendering the static site, so duplicates that
-  arrived in separate scrape runs still collapse into one active listing.
+- `deduplicate_db()` runs at the end of `casita search`, right after the upsert,
+  so duplicates that arrived in separate scrape runs still collapse into one
+  active listing.
+
+The database pass has to run inside a write window. `publish` and the publisher
+daemon render from a read-only pull of the canonical database, and that copy is
+discarded instead of pushed back, so a dedup pass there would produce a correct
+page and no lasting record of the merge.
 
 The database pass marks secondary listings inactive, moves conversations,
 status rows, and attachments to the primary listing, and records secondary
