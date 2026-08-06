@@ -22,6 +22,13 @@ Route rows are cached by rounded coordinates in a `walk_cache` table. The demo
 points the route cache at the fixture copy, so it renders from committed cached
 rows instead of calling the paid API.
 
+Each row records whether its minutes came from the API or from the haversine
+fallback. An API row is final and is never re-fetched. A haversine row is only
+a straight-line guess, so it is re-fetched and upgraded the next time the API
+is available — otherwise a run without a key would freeze that estimate
+forever. With no key, or with `CASITA_ROUTES_OFFLINE=1`, haversine rows are
+served as-is and nothing is fetched.
+
 !!! warning "Google Maps cost"
 
     Live route calculations use the paid Google Maps Routes API when
