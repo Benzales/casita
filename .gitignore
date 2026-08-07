@@ -42,3 +42,6 @@ site/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Agent worktrees (throwaway checkouts)
+.claude/worktrees/

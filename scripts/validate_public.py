@@ -57,7 +57,10 @@ def _is_text_path(path: Path) -> bool:
 
 def _iter_project_text() -> list[tuple[Path, str]]:
     out: list[tuple[Path, str]] = []
-    ignored_dirs = {".git", ".venv", ".cache", "site", "tmp"}
+    # "worktrees" is agent scratch space (.claude/worktrees/): throwaway
+    # checkouts that each carry their own copy of this file, whose pattern
+    # literals would otherwise be reported as leaks.
+    ignored_dirs = {".git", ".venv", ".cache", "site", "tmp", "worktrees"}
     for path in ROOT.rglob("*"):
         if path == Path(__file__).resolve():
             continue
