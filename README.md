@@ -53,20 +53,14 @@ That is the point of a personal tool.
 **[#3 Add `casita anchors` to make routing anchor sets inspectable](https://github.com/Benzales/casita/pull/3)**
 
 Why: the 19 curated anchors and the quality of their cached routes were only
-legible by opening `walk.py` and reading literals.
-
-Example: `casita anchors --listing central-richmond-2103004834` shows that
-listing has 18 cached distances while the card displays 3, and that every one
-of them is a straight-line estimate rather than a real Google answer.
+legible by opening `walk.py` and reading literals. `--listing` also shows the
+distances the card collapses away.
 
 **[#4 Add a read-only MCP server over the local database](https://github.com/Benzales/casita/pull/4)**
 
 Why: answering a question about the search meant knowing which CLI verb and
-which flags to reach for.
-
-Example: ask "which dog-friendly listings under $6k are within 20 minutes of a
-trail" instead of composing filters. Read-only by construction, so a question
-can never trigger a scrape, a spend, or a vote.
+which flags to reach for. Read-only by construction, so a question can never
+trigger a scrape, a spend, or a vote.
 
 **[#5 Let the preferred anchor win ties the ranker already calls a tie](https://github.com/Benzales/casita/pull/5)**
 
@@ -85,32 +79,23 @@ for Marin.
 **[#1 Re-fetch haversine route rows once the Routes API is available](https://github.com/Benzales/casita/pull/1)**
 
 Why: a straight-line fallback was cached indistinguishably from a real route
-and counted as a cache hit, so the fetch was skipped forever.
-
-Example: setting `GOOGLE_MAPS_API_KEY` after an offline run upgraded 0 of the
-1,170 guessed rows. The `source` column recording 'api' vs 'haversine' was
-written on every insert and never read.
+and counted as a cache hit, so the fetch was skipped forever. Setting a Maps
+key after an offline run upgraded none of the guessed rows.
 
 **[#2 Run cross-source dedup in a write window, which publish was discarding](https://github.com/Benzales/casita/pull/2)**
 
 Why: dedup ran inside a read-only pull whose writes were thrown away, so the
-canonical database never learned about a duplicate it had already found.
-
-Example: one property listed on both Zillow and Craigslist stayed active
-forever, so `enrich` re-paid Vertex for the duplicate on every run. Fixing it
-exposed two latent data-loss bugs that persisting the writes would have made
-permanent.
+canonical database never learned about a duplicate it had already found, and
+`enrich` re-paid Vertex for it on every run. Fixing it exposed two latent
+data-loss bugs that persisting the writes would have made permanent.
 
 ### Chores
 
 **[#6 Document what this fork changed, and stop the validator tripping on worktrees](https://github.com/Benzales/casita/pull/6)**
 
 Why: the work had no record outside `git log`, and `make check` failed on any
-tree containing agent worktrees.
-
-Example: `validate_public.py` walks the whole repo and exempts only its own
-canonical path, so each worktree's copy reported that file's own pattern
-literals as leaks.
+tree containing agent worktrees, because `validate_public.py` walks the whole
+repo and exempts only its own canonical path.
 
 ## Docs
 
