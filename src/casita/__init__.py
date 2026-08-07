@@ -12,7 +12,9 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from . import anchors, craigslist, dedup, html, llm, redfin, storage, walk, zillow, zumper
+from . import (
+    anchors, craigslist, dedup, html, llm, mcp_server, redfin, storage, walk, zillow, zumper,
+)
 from .browser import context
 from .models import Listing
 from .rank import rank, score
@@ -652,31 +654,13 @@ def _enrich_impl(force: bool):
         console.print(f"[green]ranked:[/green] ok={counts['ok']} concerns={counts['concerns']} filtered={counts['filtered']}")
 
 
-def _vote_scores(conn) -> dict[str, int]:
-    """Net distinct-voter score per listing: latest vote per voter, up=+1/down=-1.
-    Drives the favorites (net>0) top bucket in rank()."""
-    rows = conn.execute(
-        """WITH latest AS (
-             SELECT listing_key, voter, direction,
-                    ROW_NUMBER() OVER (PARTITION BY listing_key, voter
-                                       ORDER BY ts DESC, id DESC) AS rn
-             FROM votes
-           )
-           SELECT listing_key,
-                  SUM(CASE WHEN direction='up' THEN 1
-                           WHEN direction='down' THEN -1 ELSE 0 END)
-           FROM latest WHERE rn = 1 GROUP BY listing_key"""
-    ).fetchall()
-    return {r[0]: r[1] for r in rows}
-
-
 @cli.command()
 def show():
     """Show current active listings from the DB."""
     with storage.connect() as conn:
         status_map = {r[0]: r[1] for r in conn.execute("SELECT listing_key, status FROM listing_status")}
         listings = rank(storage.active_listings(conn), status_map=status_map,
-                        vote_scores=_vote_scores(conn))
+                        vote_scores=storage.vote_scores(conn))
         run = storage.latest_run(conn)
     if run:
         console.print(f"last run #{run['id']} at {run['finished_at']}")
@@ -772,7 +756,7 @@ def _print_listing_anchors(path: Path, ident: str, listings_override: Path | Non
     db = anchors.listings_path(path, listings_override)
     conn = anchors.listings_connection(db)
     try:
-        key = _lookup_listing_key(conn, ident)
+        key = storage.lookup_listing_key(conn, ident)
         L = anchors.load_listing(conn, key) if key else None
     finally:
         conn.close()
@@ -817,6 +801,62 @@ def _print_listing_anchors(path: Path, ident: str, listings_override: Path | Non
     if report.uncached:
         names = ", ".join(a.short for a in report.uncached)
         console.print(f"[dim]no cached route to: {names}[/dim]")
+
+
+@cli.command(name="mcp")
+@click.option(
+    "--db",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Listings SQLite file. Defaults to $CASITA_DB_PATH, then ./casita.db, "
+         "then the committed demo fixture.",
+)
+@click.option(
+    "--route-cache",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Route cache SQLite file. Defaults to $CASITA_ROUTE_CACHE_DB, then "
+         "~/.casita/routes_cache.sqlite, then the listings database.",
+)
+@click.option(
+    "--list-tools",
+    is_flag=True,
+    help="Print the tool surface and exit without serving.",
+)
+def mcp_cmd(db: Path | None, route_cache: Path | None, list_tools: bool):
+    """Serve the read-only MCP tools on stdio.
+
+    Exposes listings, routes, and history to an MCP client so the search can
+    be queried in a sentence. Read-only on purpose: searching, enriching,
+    voting, and publishing stay in this CLI, where they cannot be triggered
+    by a stray question. See docs/how-it-works/mcp-server.md to register it.
+    """
+    if db:
+        os.environ["CASITA_DB_PATH"] = str(db)
+    if route_cache:
+        os.environ["CASITA_ROUTE_CACHE_DB"] = str(route_cache)
+    try:
+        server = mcp_server.build_server()
+    except mcp_server.MCPUnavailable as e:
+        console.print(f"[yellow]{e}[/yellow]")
+        raise SystemExit(1)
+
+    if list_tools:
+        for tool in asyncio.run(server.list_tools()):
+            read_only = "read-only" if tool.annotations.read_only_hint else "MUTATES"
+            headline = (tool.description or "").strip().splitlines()[0]
+            console.print(f"[bold]{tool.name}[/bold] [dim]({read_only})[/dim] — {headline}")
+        console.print(
+            f"\n{len(mcp_server.TOOLS)} tools · listings: {mcp_server.database_path()} "
+            f"· routes: {mcp_server.route_cache_path()}"
+        )
+        return
+
+    # stdout belongs to the JSON-RPC stream from here on; anything we say
+    # about startup has to go to stderr or it corrupts the protocol.
+    click.echo(f"casita mcp: serving {len(mcp_server.TOOLS)} read-only tools on stdio "
+               f"({mcp_server.database_path()})", err=True)
+    server.run("stdio")
 
 
 @cli.command()
@@ -1228,7 +1268,7 @@ def _render_site(filename: str, output_dir: Path) -> dict[str, int | Path]:
         status_rows = conn.execute("SELECT listing_key, status FROM listing_status").fetchall()
         status_map = {r[0]: r[1] for r in status_rows}
         listings = rank(storage.active_listings(conn), status_map=status_map,
-                        vote_scores=_vote_scores(conn))
+                        vote_scores=storage.vote_scores(conn))
         # Read-only check, not a merge: say so loudly rather than quietly
         # publishing the same property twice.
         pending = dedup.pending_duplicates(listings)
@@ -1405,31 +1445,6 @@ VOTERS = ["reviewer_a", "reviewer_b"]
 ELIMINATE_KINDS = ["declined_by_us", "declined_by_landlord", "passed_on"]
 
 
-def _lookup_listing_key(conn: sqlite3.Connection, ident: str) -> str | None:
-    """Resolve a slug ("lake-street-63095237") or key ("zillow:63095237")
-    to a canonical listings.key. Returns None if no match.
-    """
-    if ":" in ident:
-        row = conn.execute(
-            "SELECT key FROM listings WHERE key=?", (ident,)
-        ).fetchone()
-        return row[0] if row else None
-    from . import listing_page
-    rows = conn.execute("SELECT * FROM listings WHERE active=1").fetchall()
-    for row in rows:
-        L = storage._row_to_listing(row)
-        if listing_page._slug(L) == ident:
-            return L.key
-    # Fallback: source_id suffix match. People often paste the trailing
-    # digits without the hood prefix.
-    suffix = ident.rsplit("-", 1)[-1]
-    row = conn.execute(
-        "SELECT key FROM listings WHERE source_id=? AND active=1 LIMIT 1",
-        (suffix,),
-    ).fetchone()
-    return row[0] if row else None
-
-
 def _record_action(
     conn: sqlite3.Connection,
     *,
@@ -1490,7 +1505,7 @@ def vote(listing: str, direction: str, reason: str | None, voter: str, local: bo
     """Record an up/down vote on a listing."""
     with _cloud_or_local(local):
         with storage.connect() as conn:
-            key = _lookup_listing_key(conn, listing)
+            key = storage.lookup_listing_key(conn, listing)
             if not key:
                 console.print(f"[red]no listing matches:[/red] {listing}")
                 raise SystemExit(1)
@@ -1563,7 +1578,7 @@ def eliminate(listing: str, kind: str, note: str | None, voter: str, local: bool
     """Mark a listing eliminated and move it to the end of the page."""
     with _cloud_or_local(local):
         with storage.connect() as conn:
-            key = _lookup_listing_key(conn, listing)
+            key = storage.lookup_listing_key(conn, listing)
             if not key:
                 console.print(f"[red]no listing matches:[/red] {listing}")
                 raise SystemExit(1)
@@ -1590,7 +1605,7 @@ def note_cmd(listing: str, body: str, visibility: str, voter: str, local: bool):
     """Append a free-form note on a listing (recorded as a 'note' interaction)."""
     with _cloud_or_local(local):
         with storage.connect() as conn:
-            key = _lookup_listing_key(conn, listing)
+            key = storage.lookup_listing_key(conn, listing)
             if not key:
                 console.print(f"[red]no listing matches:[/red] {listing}")
                 raise SystemExit(1)
@@ -1634,7 +1649,7 @@ def undo(listing: str, voter: str, local: bool):
     import json as _json
     with _cloud_or_local(local):
         with storage.connect() as conn:
-            key = _lookup_listing_key(conn, listing) or listing
+            key = storage.lookup_listing_key(conn, listing) or listing
             row = conn.execute(
                 "SELECT id, kind, payload_json FROM actions "
                 "WHERE listing_key=? AND undone=0 ORDER BY id DESC LIMIT 1",
