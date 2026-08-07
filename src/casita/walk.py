@@ -1,8 +1,10 @@
 """Walking-time estimates from a listing to named anchors.
 
-Two anchor groups:
-  - BEACHES: any of Baker / China / Ocean — used as "nearest beach".
-  - BAKERIES: Arsicault (Inner Richmond) and Arizmendi (Inner Sunset).
+Four anchor groups:
+  - BEACHES: Baker / China / Ocean / Muir / Stinson — "nearest beach".
+  - BAKERIES: Arsicault, b. patisserie, Arizmendi, and the Marin picks.
+  - TRAILS: park entrances and trailheads (aliased as PRESIDIO_GATES).
+  - SF_CENTER: the Ferry Building — "how far am I from the city?".
 
 Real walking times via Google Routes API (computeRouteMatrix) when
 GOOGLE_MAPS_API_KEY is set; falls back to haversine × 1.3 ÷ 4.5 km/h
@@ -10,6 +12,11 @@ when the key is missing or the call fails. Results cached in a dedicated
 local DB (~/.casita/routes_cache.sqlite, table `walk_cache`) keyed
 by rounded lat/lng — re-runs are free, including the publisher daemon's
 read-only renders (issue #4).
+
+Cached rows record their `source`. An 'api' row is final. A 'haversine' row
+is only a straight-line guess, so it is re-fetched once the Routes API is
+available — otherwise the first key-less run would freeze that estimate
+forever and adding a key later would change nothing.
 """
 import math
 import os
@@ -188,15 +195,24 @@ def _rnd(x: float) -> float:
     return round(x, 4)
 
 
+def _cache_lookup(
+    fl: float, fn: float, tl: float, tn: float,
+    mode: str = "walk",
+) -> tuple[int, str] | None:
+    """Returns (minutes, source) for a cached pair, or None if not cached."""
+    row = _cache_conn().execute(
+        "SELECT minutes, source FROM walk_cache "
+        "WHERE from_lat=? AND from_lng=? AND to_lat=? AND to_lng=? AND mode=?",
+        (_rnd(fl), _rnd(fn), _rnd(tl), _rnd(tn), mode),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
 def _cache_get(
     fl: float, fn: float, tl: float, tn: float,
     mode: str = "walk",
 ) -> int | None:
-    row = _cache_conn().execute(
-        "SELECT minutes FROM walk_cache "
-        "WHERE from_lat=? AND from_lng=? AND to_lat=? AND to_lng=? AND mode=?",
-        (_rnd(fl), _rnd(fn), _rnd(tl), _rnd(tn), mode),
-    ).fetchone()
+    row = _cache_lookup(fl, fn, tl, tn, mode)
     return row[0] if row else None
 
 
@@ -214,6 +230,23 @@ def _cache_put(fl, fn, tl, tn, minutes: int, source: str, mode: str = "walk") ->
 
 def _routes_api_enabled() -> bool:
     return os.environ.get("CASITA_ROUTES_OFFLINE") != "1" and bool(os.environ.get("GOOGLE_MAPS_API_KEY"))
+
+
+def _needs_api_fetch(cached: tuple[int, str] | None) -> bool:
+    """Should this pair be sent to the Routes API?
+
+    Uncached pairs always. Haversine pairs only when the API is available:
+    they are straight-line guesses standing in for an answer we could not
+    afford or could not reach, and serving one forever means adding a key
+    later never improves the number. Rows already sourced from the API are
+    never re-fetched, so the upgrade is paid for exactly once.
+
+    Offline (no key, or CASITA_ROUTES_OFFLINE=1) this reduces to the old
+    behavior: a haversine row is a cache hit and nothing is fetched.
+    """
+    if cached is None:
+        return True
+    return cached[1] != "api" and _routes_api_enabled()
 
 
 def _call_routes_api(
@@ -261,6 +294,96 @@ def _call_routes_api(
     return out
 
 
+# ---------- cache filling ----------
+
+# Pairs already sent to the paid API in this process. A pair the API declines
+# to answer is written back as 'haversine', which _needs_api_fetch would
+# happily queue again — and a single render populates drive times more than
+# once (rank_listings and _render_site both ask). Without this, one run pays
+# twice for every route the API cannot answer. Such a pair is retried on the
+# next run, not this one.
+_attempted: set[tuple[str, float, float, float, float]] = set()
+
+
+def _unique_origins(listings) -> list[tuple[float, float]]:
+    """One (lat, lng) per distinct rounded coordinate — the API is billed per
+    element, and two listings in the same building are the same origin."""
+    origins: list[tuple[float, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for L in listings:
+        if L.lat is None or L.lng is None:
+            continue
+        key = (_rnd(L.lat), _rnd(L.lng))
+        if key not in seen:
+            seen.add(key)
+            origins.append((L.lat, L.lng))
+    return origins
+
+
+def _fill_cache(origins, anchors, *, mode: str, fallback) -> None:
+    """Cache a minutes value for every (origin, anchor) pair that needs one.
+
+    Pairs already answered by the API are skipped; missing pairs, and
+    haversine pairs when the API is available, are fetched. Anything the API
+    declines to answer falls back to `fallback(lat, lng, anchor)`.
+    """
+    # Group origins by the exact anchors they still need, so an origin whose
+    # row is half 'api' is only billed for the half that isn't.
+    groups: dict[tuple[int, ...], list[tuple[float, float]]] = {}
+    upgrades = 0
+    for fl, fn in origins:
+        needed = []
+        for j, a in enumerate(anchors):
+            cached = _cache_lookup(fl, fn, a.lat, a.lng, mode=mode)
+            if not _needs_api_fetch(cached):
+                continue
+            if _routes_api_enabled():
+                pair = (mode, _rnd(fl), _rnd(fn), _rnd(a.lat), _rnd(a.lng))
+                if pair in _attempted:
+                    continue
+                _attempted.add(pair)
+            needed.append(j)
+            if cached is not None:
+                upgrades += 1
+        if needed:
+            groups.setdefault(tuple(needed), []).append((fl, fn))
+    if not groups:
+        return
+
+    elements = sum(len(o) * len(need) for need, o in groups.items())
+    label = "routes api" if _routes_api_enabled() else "routes fallback"
+    suffix = f", {upgrades} upgrading haversine rows" if upgrades else ""
+    print(f"  {label} ({mode}): {elements} matrix elements{suffix}")
+
+    for needed, group_origins in groups.items():
+        dests = [anchors[j] for j in needed]
+        destinations = [(a.lat, a.lng) for a in dests]
+        # Routes API caps a call at 25 origins, 25 destinations, 625 elements.
+        per_call = max(1, min(25, 625 // len(destinations)))
+        for start in range(0, len(group_origins), per_call):
+            chunk = group_origins[start:start + per_call]
+            matrix = _call_routes_api(chunk, destinations, mode=mode)
+            for i, (fl, fn) in enumerate(chunk):
+                for j, a in enumerate(dests):
+                    mins, source = matrix[i][j], "api"
+                    if mins is None:
+                        mins, source = fallback(fl, fn, a), "haversine"
+                    _cache_put(fl, fn, a.lat, a.lng, mins, source, mode=mode)
+
+
+def _collect(listings, anchors, *, mode: str) -> dict[tuple[str, str], int]:
+    """Read the cache into {(listing.key, anchor.name): minutes}."""
+    result: dict[tuple[str, str], int] = {}
+    for L in listings:
+        if L.lat is None or L.lng is None:
+            continue
+        for a in anchors:
+            m = _cache_get(L.lat, L.lng, a.lat, a.lng, mode=mode)
+            if m is not None:
+                result[(L.key, a.name)] = m
+    return result
+
+
 # ---------- public ----------
 
 
@@ -281,52 +404,23 @@ def populate_drive_for_marin(listings) -> dict[tuple[str, str], int]:
         return {}
 
     anchors = BEACHES + BAKERIES + TRAILS + SF_CENTER
-    result: dict[tuple[str, str], int] = {}
-    pending_origins: list[tuple[float, float]] = []
-    seen_origin: set[tuple[float, float]] = set()
-    for L in marin:
-        for a in anchors:
-            cached = _cache_get(L.lat, L.lng, a.lat, a.lng, mode="drive")
-            if cached is not None:
-                result[(L.key, a.name)] = cached
-        key = (_rnd(L.lat), _rnd(L.lng))
-        if key not in seen_origin:
-            seen_origin.add(key)
-            # Only enqueue if anything is missing for this origin.
-            if any(_cache_get(L.lat, L.lng, a.lat, a.lng, mode="drive") is None for a in anchors):
-                pending_origins.append((L.lat, L.lng))
-
-    if pending_origins:
-        destinations = [(a.lat, a.lng) for a in anchors]
-        label = "routes api (drive)" if _routes_api_enabled() else "routes fallback (drive)"
-        print(f"  {label}: {len(pending_origins)} origins × {len(destinations)} anchors")
-        for chunk_start in range(0, len(pending_origins), 25):
-            chunk = pending_origins[chunk_start:chunk_start + 25]
-            matrix = _call_routes_api(chunk, destinations, mode="drive")
-            for i, (fl, fn) in enumerate(chunk):
-                for j, (tl, tn) in enumerate(destinations):
-                    mins = matrix[i][j]
-                    if mins is None:
-                        mins = _haversine_drive_minutes(fl, fn, anchors[j])
-                        _cache_put(fl, fn, tl, tn, mins, "haversine", mode="drive")
-                        continue
-                    _cache_put(fl, fn, tl, tn, mins, "api", mode="drive")
-
-    # Re-read into result.
-    for L in marin:
-        for a in anchors:
-            m = _cache_get(L.lat, L.lng, a.lat, a.lng, mode="drive")
-            if m is not None:
-                result[(L.key, a.name)] = m
-    return result
+    _fill_cache(
+        _unique_origins(marin), anchors,
+        mode="drive", fallback=_haversine_drive_minutes,
+    )
+    return _collect(marin, anchors, mode="drive")
 
 
-def populate_drive_for_bakeries(listings):
-    """Kept for backwards compatibility — calls populate_drive_for_marin and
-    returns the nearest-bakery summary. New callers should use
-    populate_drive_for_marin directly so they get all anchors.
+def populate_drive_for_bakeries(listings, drive_map=None):
+    """Kept for backwards compatibility — summarizes the nearest bakery by
+    drive time. New callers should use populate_drive_for_marin directly so
+    they get all anchors.
+
+    Pass an already-populated `drive_map` when you have one; that keeps this
+    from walking the whole cache a second time in the same render.
     """
-    drive_map = populate_drive_for_marin(listings)
+    if drive_map is None:
+        drive_map = populate_drive_for_marin(listings)
     out: dict[str, tuple[Anchor, int]] = {}
     for L in listings:
         if not is_marin(L):
@@ -349,56 +443,11 @@ def populate_for(listings) -> dict[tuple[str, str], int]:
     Returns a dict keyed by (listing.key, anchor.name) → minutes.
     """
     anchors = BEACHES + BAKERIES + PRESIDIO_GATES
-    result: dict[tuple[str, str], int] = {}
-    pending_origins: list[tuple[float, float]] = []
-    pending_pairs: list[tuple[str, str, float, float, float, float]] = []
-    # ↑ (listing_key, anchor_name, fl, fn, tl, tn)
-
-    for L in listings:
-        if L.lat is None or L.lng is None:
-            continue
-        for a in anchors:
-            cached = _cache_get(L.lat, L.lng, a.lat, a.lng)
-            if cached is not None:
-                result[(L.key, a.name)] = cached
-            else:
-                pending_pairs.append((L.key, a.name, L.lat, L.lng, a.lat, a.lng))
-
-    if not pending_pairs:
-        return result
-
-    # Batch by unique origin. Routes API allows up to 25 origins × 25 destinations per call,
-    # and elements ≤ 625. Our destination set is fixed at 5, so we can batch 25 origins at once.
-    unique_origins: list[tuple[float, float]] = []
-    seen = set()
-    for _, _, fl, fn, _, _ in pending_pairs:
-        key = (_rnd(fl), _rnd(fn))
-        if key not in seen:
-            seen.add(key)
-            unique_origins.append((fl, fn))
-
-    destinations = [(a.lat, a.lng) for a in anchors]
-    label = "routes api" if _routes_api_enabled() else "routes fallback"
-    print(f"  {label}: {len(unique_origins)} origins × {len(destinations)} anchors")
-    for chunk_start in range(0, len(unique_origins), 25):
-        chunk = unique_origins[chunk_start:chunk_start + 25]
-        matrix = _call_routes_api(chunk, destinations)
-        for i, (fl, fn) in enumerate(chunk):
-            for j, (tl, tn) in enumerate(destinations):
-                mins = matrix[i][j]
-                if mins is None:
-                    # Fall back to haversine for this pair.
-                    mins = _haversine_minutes(fl, fn, anchors[j])
-                    _cache_put(fl, fn, tl, tn, mins, "haversine")
-                else:
-                    _cache_put(fl, fn, tl, tn, mins, "api")
-
-    # Re-lookup to fill `result` for the now-cached pairs.
-    for lk, an, fl, fn, tl, tn in pending_pairs:
-        m = _cache_get(fl, fn, tl, tn)
-        if m is not None:
-            result[(lk, an)] = m
-    return result
+    _fill_cache(
+        _unique_origins(listings), anchors,
+        mode="walk", fallback=_haversine_minutes,
+    )
+    return _collect(listings, anchors, mode="walk")
 
 
 def minutes_to(walk_map: dict[tuple[str, str], int], listing_key: str, anchor: Anchor) -> int | None:

@@ -1103,7 +1103,7 @@ def _render_site(filename: str, output_dir: Path) -> dict[str, int | Path]:
         run = storage.latest_run(conn)
         walk_map = walk.populate_for(listings)
         drive_map = walk.populate_drive_for_marin(listings)
-        drive_bakery_map = walk.populate_drive_for_bakeries(listings)
+        drive_bakery_map = walk.populate_drive_for_bakeries(listings, drive_map)
         convo_map = {
             L.key: storage.conversation_state(conn, L.key)
             for L in listings
