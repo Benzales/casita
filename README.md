@@ -46,6 +46,28 @@ The domain assumptions are intentionally personal: large dogs, San Francisco
 walkability, Marin driving context, trails, beaches, and good bakeries nearby.
 That is the point of a personal tool.
 
+## Changes In This Fork
+
+Two bugs, two features, and one ranking correction. Each links to its PR.
+
+- [#1 Re-fetch haversine route rows once the Routes API is available](https://github.com/Benzales/casita/pull/1) —
+  a straight-line fallback was cached indistinguishably from a real route and
+  counted as a cache hit, so adding a Maps key never upgraded it.
+- [#2 Run cross-source dedup in a write window — publish was discarding it](https://github.com/Benzales/casita/pull/2) —
+  dedup ran inside a read-only pull whose writes were thrown away, so duplicates
+  survived for every other command. Fixed two latent data-loss bugs the change
+  would otherwise have made permanent.
+- [#3 Add `casita anchors` to make routing anchor sets inspectable](https://github.com/Benzales/casita/pull/3) —
+  the anchors and their cache quality were only legible by reading `walk.py`.
+  `--listing` also shows the distances the card collapses away.
+- [#4 Add a read-only MCP server over the local database](https://github.com/Benzales/casita/pull/4) —
+  query the search in a sentence instead of memorizing flags. Read-only by
+  construction, so a question can never trigger a scrape, a spend, or a vote.
+- [#5 Let the preferred anchor win ties the ranker already calls a tie](https://github.com/Benzales/casita/pull/5) —
+  the documented Baker Beach and Arsicault preferences were unreachable whenever
+  another anchor was a minute closer. The margin comes from the ranker's own
+  score buckets, so no new threshold was invented.
+
 ## Docs
 
 The [documentation site](https://matin.github.io/casita/) explains the systems
