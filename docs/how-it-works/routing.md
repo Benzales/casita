@@ -67,6 +67,47 @@ missing route. A missing or empty cache prints a short message instead of failin
 and a cache old enough to predate the `mode` column is read as the walk rows it
 holds rather than migrated in place.
 
+## Seeing what the card drops
+
+`walk.nearest` collapses each anchor group to its single closest member, so a
+listing with 18 cached distances renders as three rows on the card. `--listing`
+shows all of them:
+
+```bash
+uv run casita anchors --listing central-richmond-2103004834 --cache fixtures/demo.sqlite
+```
+
+```text
+  anchor               group      mode   minutes   source      card
+ ────────────────────────────────────────────────────────────────────────
+  China Beach          beaches    walk   17m       haversine   ◀ nearest
+  Baker Beach                     walk   19m       haversine
+  Ocean Beach                     walk   52m       haversine
+  ...
+  Mountain Lake Park   trails     walk   21m       haversine   ◀ nearest
+  Inspiration Pt                  walk   40m       haversine
+  Lover's Lane                    walk   46m       haversine
+  Tunnel Tops                     walk   55m       haversine
+  ...
+18 cached routes · the card shows 3 (walk.nearest keeps the minimum per group, per mode)
+```
+
+The `card` column marks the row that survives the collapse. The rest is what the
+card discards, and it changes the reading: this listing is 21 minutes from one
+Presidio entrance and 40–55 from every other one, so "21 min trail" is a better
+number than the listing's trail access really is. The beach row is a sharper
+case — the card shows China Beach at 17 minutes and hides Baker Beach at 19,
+even though the ranking prompt in `llm.py` treats Baker as the preferred beach.
+
+`--listing` takes a slug (`central-richmond-2103004834`) or a
+`source:source_id` key (`zillow:2103004834`). Listings and routes normally live
+in two different databases, so it resolves the listings source in three steps:
+`--listings PATH` if given, else the `--cache` file when it also carries a
+`listings` table, else the main DB at `CASITA_DB_PATH`. The fixture holds both
+tables, which is why the demo command above needs only `--cache`. Both databases
+are opened `mode=ro` — notably *not* through `storage.connect()`, which would
+apply migrations and write to whatever it was pointed at.
+
 !!! warning "Google Maps cost"
 
     Live route calculations use the paid Google Maps Routes API when
