@@ -14,6 +14,7 @@ or in the relevant docs page.
 
 ```bash
 uv sync                  # Install dependencies
+uv sync --extra mcp      # …plus the optional MCP SDK behind `casita mcp`
 uv run casita demo       # Render and serve the sanitized offline fixture
 uv run zensical serve    # Serve the documentation site locally
 uv run zensical build    # Build the docs without starting a server
@@ -35,6 +36,7 @@ offline route behavior, renders the static site, and serves it at
 - `src/casita/locations.py` - canonical SF and Marin search terms shared by scrapers.
 - `src/casita/llm.py`, `rank.py`, `walk.py`, `dedup.py` - enrichment, scoring, routing, and deduplication.
 - `src/casita/anchors.py` - read-only inspection of the routing anchor sets (`casita anchors`).
+- `src/casita/mcp_server.py` - read-only MCP tools over the local DB (`casita mcp`).
 - `src/casita/html.py`, `listing_page.py`, `static/` - static site rendering and assets.
 - `src/casita/cloud_sync.py` - optional private GCS/Firebase deployment plumbing.
 - `fixtures/demo.sqlite` - sanitized offline fixture used by the demo and tests.
@@ -58,6 +60,7 @@ docs page before changing code.
 | Deterministic and LLM ranking | [`docs/how-it-works/ranking.md`](docs/how-it-works/ranking.md) |
 | Vote feedback loop | [`docs/how-it-works/learning.md`](docs/how-it-works/learning.md) |
 | Static rendering | [`docs/how-it-works/static-site.md`](docs/how-it-works/static-site.md) |
+| Read-only MCP tool surface | [`docs/how-it-works/mcp-server.md`](docs/how-it-works/mcp-server.md) |
 
 ## Public-Repo Contract
 
@@ -77,6 +80,8 @@ docs page before changing code.
 - Keep helper functions readable without forcing abstractions too early.
 - Use relative imports inside `src/casita`.
 - Keep network calls and paid APIs behind explicit commands or env vars.
+- Keep the `casita mcp` tool surface read-only. Mutating verbs stay in the CLI,
+  where someone types them on purpose.
 - Avoid logging or printing secrets, raw private messages, or full sensitive URLs.
 - For configuration, prefer the existing environment-variable pattern in the
   owning module unless you are deliberately centralizing a broader config surface.

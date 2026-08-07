@@ -396,6 +396,49 @@ def active_listings(conn) -> list[Listing]:
     return [_row_to_listing(r) for r in rows]
 
 
+def lookup_listing_key(conn: sqlite3.Connection, ident: str) -> str | None:
+    """Resolve a slug ("lake-street-63095237") or key ("zillow:63095237")
+    to a canonical listings.key. Returns None if no match.
+    """
+    if ":" in ident:
+        row = conn.execute(
+            "SELECT key FROM listings WHERE key=?", (ident,)
+        ).fetchone()
+        return row[0] if row else None
+    from . import listing_page
+    rows = conn.execute("SELECT * FROM listings WHERE active=1").fetchall()
+    for row in rows:
+        L = _row_to_listing(row)
+        if listing_page._slug(L) == ident:
+            return L.key
+    # Fallback: source_id suffix match. People often paste the trailing
+    # digits without the hood prefix.
+    suffix = ident.rsplit("-", 1)[-1]
+    row = conn.execute(
+        "SELECT key FROM listings WHERE source_id=? AND active=1 LIMIT 1",
+        (suffix,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def vote_scores(conn: sqlite3.Connection) -> dict[str, int]:
+    """Net distinct-voter score per listing: latest vote per voter, up=+1/down=-1.
+    Drives the favorites (net>0) top bucket in rank()."""
+    rows = conn.execute(
+        """WITH latest AS (
+             SELECT listing_key, voter, direction,
+                    ROW_NUMBER() OVER (PARTITION BY listing_key, voter
+                                       ORDER BY ts DESC, id DESC) AS rn
+             FROM votes
+           )
+           SELECT listing_key,
+                  SUM(CASE WHEN direction='up' THEN 1
+                           WHEN direction='down' THEN -1 ELSE 0 END)
+           FROM latest WHERE rn = 1 GROUP BY listing_key"""
+    ).fetchall()
+    return {r[0]: r[1] for r in rows}
+
+
 def latest_run(conn) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM runs ORDER BY id DESC LIMIT 1"

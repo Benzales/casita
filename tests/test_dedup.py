@@ -201,7 +201,7 @@ def test_deduplicate_db_secondary_votes_and_actions_follow_the_primary(
 
         dedup.deduplicate_db(conn)
 
-        assert casita._vote_scores(conn) == {"zillow:1": 1}
+        assert storage.vote_scores(conn) == {"zillow:1": 1}
         orphans = conn.execute(
             "SELECT COUNT(*) FROM actions WHERE listing_key='craigslist:2'"
         ).fetchone()[0]

@@ -33,12 +33,22 @@ dependencies = [
 [project.scripts]
 casita = "casita:main"
 
+# `casita mcp` is the only consumer, and the SDK pulls in a web-server stack
+# (starlette, uvicorn, jsonschema) that the demo path never touches. Keeping it
+# an extra preserves the lean credentials-free default install; the dev group
+# below installs it so `make check` still exercises the server.
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2.0.0",
+]
+
 [build-system]
 requires = ["uv_build>=0.11.14,<0.12.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "mcp>=2.0.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "zensical>=0.0.45",

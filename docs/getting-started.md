@@ -41,3 +41,17 @@ from the local SQLite file, but it still deploys to Firebase; set
     Google Maps Routes API when `GOOGLE_MAPS_API_KEY` is set. The demo is free:
     it reads cached route rows from `fixtures/demo.sqlite`. Without a Maps key,
     live route calculations fall back to haversine estimates.
+
+## Asking Questions Instead
+
+`casita mcp` serves the same data to an MCP client (Claude Code, Claude
+Desktop), so listings, routes, and history can be queried in a sentence:
+
+```bash
+uv sync --extra mcp
+uv run casita mcp --list-tools
+```
+
+It is credentials-free too — with no `casita.db` yet it answers from the demo
+fixture. Every tool reads and none of them write; see
+[MCP Server](how-it-works/mcp-server.md).
