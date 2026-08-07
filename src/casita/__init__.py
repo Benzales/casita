@@ -7,11 +7,12 @@ import urllib.parse
 from pathlib import Path
 
 import click
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from . import craigslist, dedup, html, llm, redfin, storage, walk, zillow, zumper
+from . import anchors, craigslist, dedup, html, llm, redfin, storage, walk, zillow, zumper
 from .browser import context
 from .models import Listing
 from .rank import rank, score
@@ -680,6 +681,142 @@ def show():
     if run:
         console.print(f"last run #{run['id']} at {run['finished_at']}")
     _print_table(listings, limit=60)
+
+
+@cli.command(name="anchors")
+@click.option(
+    "--cache",
+    "cache_override",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Route cache SQLite file. Defaults to $CASITA_ROUTE_CACHE_DB, "
+         "then ~/.casita/routes_cache.sqlite.",
+)
+@click.option(
+    "--listing",
+    "listing_ident",
+    default=None,
+    help="Slug or source:source_id — show every cached anchor for one listing.",
+)
+@click.option(
+    "--listings",
+    "listings_override",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Listings SQLite file for --listing. Defaults to the cache when it "
+         "also holds listings (the fixture does), else $CASITA_DB_PATH.",
+)
+def anchors_cmd(cache_override: Path | None, listing_ident: str | None,
+                listings_override: Path | None):
+    """Show the routing anchors and what the route cache knows about them.
+
+    With --listing, show every cached anchor for that one listing, including
+    the ones walk.nearest() collapses away before the card is rendered.
+
+    Read-only: never calls the Routes API and never writes to any database.
+    Try `casita anchors --cache fixtures/demo.sqlite` on a fresh clone.
+    """
+    path = anchors.cache_path(cache_override)
+    try:
+        if listing_ident:
+            _print_listing_anchors(path, listing_ident, listings_override)
+            return
+        report = anchors.build_report(path)
+    except anchors.InspectionError as e:
+        console.print(f"[yellow]{e}[/yellow]")
+        console.print(
+            "pass [bold]--cache fixtures/demo.sqlite[/bold] to inspect the committed fixture."
+        )
+        return
+
+    table = Table(title=f"routing anchors — cache: {path}", box=box.SIMPLE_HEAD)
+    for col in ["anchor", "group", "rating", "pid", "routed", "rows", "walk", "drive", "api/hav"]:
+        table.add_column(col)
+    previous_group = None
+    for e in report.entries:
+        new_group = e.group != previous_group
+        if new_group and previous_group is not None:
+            table.add_section()
+        table.add_row(
+            e.anchor.short,
+            e.group if new_group else "",
+            anchors.format_rating(e.anchor),
+            "✓" if e.anchor.place_id else "—",
+            "+".join(e.modes),
+            str(e.stats.rows) if e.stats.rows else "—",
+            anchors.format_minutes(e.stats.median_walk),
+            anchors.format_minutes(e.stats.median_drive),
+            anchors.format_split(e.stats),
+        )
+        previous_group = e.group
+    console.print(table)
+
+    legend = " · ".join(f"{mode} = {fn}" for mode, fn in anchors.POPULATED_BY.items())
+    console.print(f"[dim]routed: {legend}. walk/drive are median cached minutes; "
+                  f"api/hav is how many rows are real Routes answers vs haversine fallback.[/dim]")
+    summary = f"{len(report.entries)} anchors · {report.total_rows:,} cached route rows"
+    if report.retired_destinations:
+        summary += f" · {report.retired_destinations} cached destination(s) match no current anchor"
+    console.print(summary)
+    if not report.total_rows:
+        console.print("[yellow]cache is empty — run a search or use --cache fixtures/demo.sqlite[/yellow]")
+
+
+def _print_listing_anchors(path: Path, ident: str, listings_override: Path | None) -> None:
+    """Every cached anchor for one listing — including what the card drops.
+
+    The card shows the nearest anchor per group and nothing else, so a
+    listing with 18 cached distances renders as three rows. The `card`
+    column marks which row survived that collapse.
+    """
+    db = anchors.listings_path(path, listings_override)
+    conn = anchors.listings_connection(db)
+    try:
+        key = _lookup_listing_key(conn, ident)
+        L = anchors.load_listing(conn, key) if key else None
+    finally:
+        conn.close()
+    if L is None:
+        console.print(f"[yellow]no listing matches[/yellow] {ident} [dim](in {db})[/dim]")
+        return
+    if L.lat is None or L.lng is None:
+        console.print(f"[yellow]{L.key} has no coordinates — it is never routed[/yellow]")
+        return
+
+    report = anchors.build_listing_report(path, L)
+    label = L.address or L.title or L.key
+    table = Table(title=f"anchors for {label}", box=box.SIMPLE_HEAD)
+    for col in ["anchor", "group", "mode", "minutes", "source", "card"]:
+        table.add_column(col)
+    previous_group = None
+    for r in report.routes:
+        new_group = r.group != previous_group
+        if new_group and previous_group is not None:
+            table.add_section()
+        table.add_row(
+            r.anchor.short,
+            r.group if new_group else "",
+            r.mode,
+            f"{r.minutes}m",
+            r.source,
+            "◀ nearest" if r.nearest else "",
+            style="bold" if r.nearest else None,
+        )
+        previous_group = r.group
+    console.print(table)
+
+    console.print(f"[dim]cache: {path} · listings: {db}[/dim]")
+    if not report.routes:
+        console.print("[yellow]no cached routes for this listing[/yellow]")
+        return
+    shown = sum(1 for r in report.routes if r.nearest)
+    console.print(
+        f"{len(report.routes)} cached routes · the card shows {shown} "
+        "(walk.nearest keeps the minimum per group, per mode)"
+    )
+    if report.uncached:
+        names = ", ".join(a.short for a in report.uncached)
+        console.print(f"[dim]no cached route to: {names}[/dim]")
 
 
 @cli.command()
