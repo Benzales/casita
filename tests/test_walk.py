@@ -16,6 +16,7 @@ def _use_temp_cache(monkeypatch, tmp_path):
     monkeypatch.setenv("CASITA_ROUTE_CACHE_DB", str(tmp_path / "routes.sqlite"))
     monkeypatch.setattr(walk, "_cache_connection", None)
     monkeypatch.setattr(walk, "_cache_connection_path", None)
+    monkeypatch.setattr(walk, "_attempted", set())
 
 
 def _enable_api(monkeypatch, minutes):
@@ -31,6 +32,12 @@ def _enable_api(monkeypatch, minutes):
 
     monkeypatch.setattr(walk, "_call_routes_api", fake_call)
     return calls
+
+
+def _enable_api_that_declines(monkeypatch):
+    """Same, but the API answers nothing — the 'no route found' / transient
+    failure case, which falls back to haversine."""
+    return _enable_api(monkeypatch, minutes=None)
 
 
 def _go_offline(monkeypatch):
@@ -188,3 +195,33 @@ def test_populate_drive_for_marin_haversine_rows_when_offline_serves_cached_valu
 
     assert _sources(_MARIN, _DRIVE_ANCHORS, mode="drive") == {"haversine"}
     assert set(result.values()) == {99}
+
+
+def test_populate_drive_for_marin_declined_route_in_same_run_is_not_retried(monkeypatch, tmp_path):
+    _use_temp_cache(monkeypatch, tmp_path)
+    calls = _enable_api_that_declines(monkeypatch)
+
+    walk.populate_drive_for_marin([_MARIN])
+    assert len(calls) == 1
+    assert _sources(_MARIN, _DRIVE_ANCHORS, mode="drive") == {"haversine"}
+
+    # A render populates drive times more than once. The haversine rows just
+    # written must not be re-billed until the next run.
+    walk.populate_drive_for_marin([_MARIN])
+
+    assert len(calls) == 1
+
+
+def test_populate_drive_for_bakeries_with_drive_map_reuses_it(monkeypatch, tmp_path):
+    _use_temp_cache(monkeypatch, tmp_path)
+    calls = _enable_api(monkeypatch, minutes=7)
+    drive_map = walk.populate_drive_for_marin([_MARIN])
+
+    def fail(*a, **kw):
+        raise AssertionError("drive map re-populated instead of reused")
+
+    monkeypatch.setattr(walk, "populate_drive_for_marin", fail)
+    best = walk.populate_drive_for_bakeries([_MARIN], drive_map)
+
+    assert len(calls) == 1
+    assert best[_MARIN.key][1] == 7

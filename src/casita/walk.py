@@ -296,6 +296,14 @@ def _call_routes_api(
 
 # ---------- cache filling ----------
 
+# Pairs already sent to the paid API in this process. A pair the API declines
+# to answer is written back as 'haversine', which _needs_api_fetch would
+# happily queue again — and a single render populates drive times more than
+# once (rank_listings and _render_site both ask). Without this, one run pays
+# twice for every route the API cannot answer. Such a pair is retried on the
+# next run, not this one.
+_attempted: set[tuple[str, float, float, float, float]] = set()
+
 
 def _unique_origins(listings) -> list[tuple[float, float]]:
     """One (lat, lng) per distinct rounded coordinate — the API is billed per
@@ -327,10 +335,16 @@ def _fill_cache(origins, anchors, *, mode: str, fallback) -> None:
         needed = []
         for j, a in enumerate(anchors):
             cached = _cache_lookup(fl, fn, a.lat, a.lng, mode=mode)
-            if _needs_api_fetch(cached):
-                needed.append(j)
-                if cached is not None:
-                    upgrades += 1
+            if not _needs_api_fetch(cached):
+                continue
+            if _routes_api_enabled():
+                pair = (mode, _rnd(fl), _rnd(fn), _rnd(a.lat), _rnd(a.lng))
+                if pair in _attempted:
+                    continue
+                _attempted.add(pair)
+            needed.append(j)
+            if cached is not None:
+                upgrades += 1
         if needed:
             groups.setdefault(tuple(needed), []).append((fl, fn))
     if not groups:
@@ -397,12 +411,16 @@ def populate_drive_for_marin(listings) -> dict[tuple[str, str], int]:
     return _collect(marin, anchors, mode="drive")
 
 
-def populate_drive_for_bakeries(listings):
-    """Kept for backwards compatibility — calls populate_drive_for_marin and
-    returns the nearest-bakery summary. New callers should use
-    populate_drive_for_marin directly so they get all anchors.
+def populate_drive_for_bakeries(listings, drive_map=None):
+    """Kept for backwards compatibility — summarizes the nearest bakery by
+    drive time. New callers should use populate_drive_for_marin directly so
+    they get all anchors.
+
+    Pass an already-populated `drive_map` when you have one; that keeps this
+    from walking the whole cache a second time in the same render.
     """
-    drive_map = populate_drive_for_marin(listings)
+    if drive_map is None:
+        drive_map = populate_drive_for_marin(listings)
     out: dict[str, tuple[Anchor, int]] = {}
     for L in listings:
         if not is_marin(L):
