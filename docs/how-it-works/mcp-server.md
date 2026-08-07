@@ -49,7 +49,7 @@ widening of the blast radius — add them knowing what they cost.
 | `latest_run` | How fresh is this data, and is it the demo fixture? Run counts, inventory by source and funnel status, and the count of unmerged duplicates. |
 | `list_listings` | What is still open under $6k with two beds and a yard? Filters on price, beds, dog policy, yard, neighborhood, funnel status, and LLM rank. |
 | `get_listing` | Everything about one place: facts, the ranker's reason, Gemini's read of the photos, funnel state, vote tally. |
-| `listing_routes` | How far is it from a beach, a bakery, a trailhead? Cached minutes only, tagged `api` or `haversine`, with `on_card` marking the one route per group that survives `walk.nearest`. |
+| `listing_routes` | How far is it from a beach, a bakery, a trailhead? Cached minutes only, tagged `api` or `haversine`, with `on_card` marking the one route per group that survives `walk.preferred_or_nearest` — the closest anchor, or a [preferred one tied with it](ranking.md#which-anchor-gets-named). |
 | `listing_history` | When did we pass on this, and why? Votes with reasons, the action log, and a message timeline. |
 | `route_anchors` | Which anchors am I being measured against? The same report [`casita anchors`](routing.md#inspecting-the-anchor-sets) prints. |
 

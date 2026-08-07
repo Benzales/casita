@@ -695,7 +695,8 @@ def anchors_cmd(cache_override: Path | None, listing_ident: str | None,
     """Show the routing anchors and what the route cache knows about them.
 
     With --listing, show every cached anchor for that one listing, including
-    the ones walk.nearest() collapses away before the card is rendered.
+    the ones walk.preferred_or_nearest() collapses away before the card is
+    rendered.
 
     Read-only: never calls the Routes API and never writes to any database.
     Try `casita anchors --cache fixtures/demo.sqlite` on a fresh clone.
@@ -749,9 +750,10 @@ def anchors_cmd(cache_override: Path | None, listing_ident: str | None,
 def _print_listing_anchors(path: Path, ident: str, listings_override: Path | None) -> None:
     """Every cached anchor for one listing — including what the card drops.
 
-    The card shows the nearest anchor per group and nothing else, so a
-    listing with 18 cached distances renders as three rows. The `card`
-    column marks which row survived that collapse.
+    The card shows one anchor per group and nothing else, so a listing with
+    18 cached distances renders as three rows. The `card` column marks which
+    row survived that collapse — the closest anchor, or a preferred one the
+    ranker cannot tell apart from it.
     """
     db = anchors.listings_path(path, listings_override)
     conn = anchors.listings_connection(db)
@@ -783,8 +785,8 @@ def _print_listing_anchors(path: Path, ident: str, listings_override: Path | Non
             r.mode,
             f"{r.minutes}m",
             r.source,
-            "◀ nearest" if r.nearest else "",
-            style="bold" if r.nearest else None,
+            "◀ on card" if r.on_card else "",
+            style="bold" if r.on_card else None,
         )
         previous_group = r.group
     console.print(table)
@@ -793,10 +795,10 @@ def _print_listing_anchors(path: Path, ident: str, listings_override: Path | Non
     if not report.routes:
         console.print("[yellow]no cached routes for this listing[/yellow]")
         return
-    shown = sum(1 for r in report.routes if r.nearest)
+    shown = sum(1 for r in report.routes if r.on_card)
     console.print(
         f"{len(report.routes)} cached routes · the card shows {shown} "
-        "(walk.nearest keeps the minimum per group, per mode)"
+        "(walk.preferred_or_nearest keeps one per group, per mode)"
     )
     if report.uncached:
         names = ", ".join(a.short for a in report.uncached)

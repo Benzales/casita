@@ -170,7 +170,7 @@ def _route(r: "anchors.ListingRoute") -> dict:
         "mode": r.mode,
         "minutes": r.minutes,
         "source": r.source,
-        "on_card": r.nearest,
+        "on_card": r.on_card,
     }
 
 
@@ -357,10 +357,13 @@ def listing_routes(listing: str) -> dict:
     `source` is "api" for a real Routes answer and "haversine" for the
     straight-line fallback, which is worth knowing before trusting a number.
     `on_card` marks the one route per group and mode that survives
-    `walk.nearest` — the review card shows those and drops the rest, so a
-    listing with eighteen cached distances renders as three rows. The
-    dropped ones are where "21 min to a trail" turns out to mean one
-    trailhead out of six.
+    `walk.preferred_or_nearest` — the review card shows those and drops the
+    rest, so a listing with eighteen cached distances renders as three rows.
+    The dropped ones are where "21 min to a trail" turns out to mean one
+    trailhead out of six, or where the beach on the card is the preferred
+    Baker rather than the China Beach that is two minutes closer. `on_card`
+    is therefore not always the group minimum, and reading it as one will
+    disagree with the card.
     """
     db = database_path()
     with read_only(db) as conn:
@@ -381,7 +384,7 @@ def listing_routes(listing: str) -> dict:
         "listing": key,
         "address": L.address,
         "route_cache": str(cache),
-        "on_card": [_route(r) for r in report.routes if r.nearest],
+        "on_card": [_route(r) for r in report.routes if r.on_card],
         "routes": [_route(r) for r in report.routes],
         "uncached": [a.short for a in report.uncached],
     }

@@ -5,7 +5,7 @@ import pytest
 from click.testing import CliRunner
 
 import casita
-from casita import anchors, mcp_server
+from casita import anchors, mcp_server, walk
 from casita.rank import ELIMINATED_STATUSES
 
 
@@ -160,26 +160,49 @@ def test_listing_routes_marks_only_the_route_the_card_keeps(demo_db):
     on_card = routes["on_card"]
     assert 0 < len(on_card) < len(routes["routes"])
     assert on_card == [r for r in routes["routes"] if r["on_card"]]
-    # walk.nearest keeps the minimum per group, per mode — nothing else.
+    # One row per group and mode, and it is the row walk.preferred_or_nearest
+    # picks — usually the minimum, but a preferred anchor tied inside a
+    # scoring bucket takes it instead.
+    assert len({(r["group"], r["mode"]) for r in on_card}) == len(on_card)
     for kept in on_card:
         siblings = [r["minutes"] for r in routes["routes"]
                     if r["group"] == kept["group"] and r["mode"] == kept["mode"]]
-        assert kept["minutes"] == min(siblings)
+        assert walk.distance_bucket(kept["minutes"]) == walk.distance_bucket(min(siblings))
+
+
+def test_listing_routes_preferred_anchor_inside_a_bucket_is_the_marked_row(demo_db):
+    """The marked row is not simply the minimum — this listing proves it."""
+    routes = mcp_server.listing_routes("zillow:2103004834")
+
+    beaches = [r for r in routes["routes"] if r["group"] == "beaches"]
+    marked = [r for r in beaches if r["on_card"]]
+
+    assert [(r["anchor"], r["minutes"]) for r in marked] == [("Baker Beach", 19)]
+    # China Beach is two minutes closer and still loses the row.
+    assert min(r["minutes"] for r in beaches) == 17
 
 
 def test_listing_routes_matches_the_anchors_listing_command(demo_db):
-    """The MCP view and `casita anchors --listing` are the same report."""
-    routes = mcp_server.listing_routes("zillow:2093694960")
+    """The MCP view and `casita anchors --listing` are the same report.
+
+    Compares which rows are marked, not just how many exist: the two views
+    would still agree on counts if only one of them had been taught the
+    preference rule.
+    """
+    key = "zillow:2103004834"
+    routes = mcp_server.listing_routes(key)
 
     conn = anchors.listings_connection(demo_db)
     try:
-        listing = anchors.load_listing(conn, "zillow:2093694960")
+        listing = anchors.load_listing(conn, key)
     finally:
         conn.close()
     report = anchors.build_listing_report(demo_db, listing)
 
     assert len(routes["routes"]) == len(report.routes)
     assert routes["uncached"] == [a.short for a in report.uncached]
+    assert [(r["anchor"], r["mode"], r["minutes"]) for r in routes["on_card"]] == \
+        [(r.anchor.short, r.mode, r.minutes) for r in report.routes if r.on_card]
 
 
 def test_listing_routes_without_coordinates_explains_the_empty_answer(demo_db):

@@ -15,10 +15,12 @@ them:
     api-vs-haversine split)
 
 `casita anchors --listing <slug-or-key>` switches to a single listing and
-shows every cached route for it. The card only ever shows the nearest anchor
-per group — `walk.nearest` collapses the rest — so a listing with 18 cached
-distances renders as three rows. The collapsed rows are the interesting ones:
-they are where "21 min to a trail" turns out to mean one entrance out of six.
+shows every cached route for it. The card only ever shows one anchor per
+group — `walk.preferred_or_nearest` collapses the rest — so a listing with 18
+cached distances renders as three rows. The collapsed rows are the
+interesting ones: they are where "21 min to a trail" turns out to mean one
+entrance out of six, and where the beach on the card is Baker rather than the
+China Beach that is one indistinguishable minute closer.
 
 It is read-only by construction: every database is opened with SQLite's
 `mode=ro` URI, and it never calls the Routes API or populates a route.
@@ -184,9 +186,11 @@ class ListingRoute:
     mode: str
     minutes: int
     source: str
-    # True when walk.nearest() would collapse this group to this row — i.e.
-    # this is the only one of the group the card can show.
-    nearest: bool = False
+    # True when this is the row the card keeps for its group — the closest
+    # anchor, or a preferred one tied with it. Named for what it means rather
+    # than for the minimum, because walk.preferred_or_nearest is allowed to
+    # keep a favorite that is not the nearest.
+    on_card: bool = False
 
 
 @dataclass
@@ -276,12 +280,17 @@ def build_listing_report(path: Path, listing: Listing) -> ListingReport:
                 found.append(ListingRoute(group, a, mode, row[0], row[1]))
             if not hit:
                 uncached.append(a)
-        # nearest() takes the minimum per group, per travel mode — whichever
-        # map the card was handed. Mark both so the collapse is visible.
+        # The card collapses each group per travel mode — whichever map it was
+        # handed. Ask walk for the survivor rather than re-deriving it here, so
+        # this column cannot drift from what the page actually renders.
         for mode in ("walk", "drive"):
             same_mode = [r for r in found if r.mode == mode]
-            if same_mode:
-                min(same_mode, key=lambda r: r.minutes).nearest = True
+            if not same_mode:
+                continue
+            minutes = {(listing.key, r.anchor.name): r.minutes for r in same_mode}
+            chosen = walk.preferred_or_nearest(minutes, listing, group_anchors)
+            for r in same_mode:
+                r.on_card = r.anchor.name == chosen[0].name
         found.sort(key=lambda r: (r.mode, r.minutes))
         routes.extend(found)
 

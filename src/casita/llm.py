@@ -308,7 +308,9 @@ _RANK_SYSTEM = textwrap.dedent("""
       3. Close to a beach. **Baker Beach is the preferred beach** — proximity
          to Baker carries more weight than proximity to China or Ocean (and in
          Marin, Muir / Stinson). When evaluating, look at the named anchor in
-         the brief; if it's Baker, that's a stronger positive.
+         the brief; if it's Baker, that's a stronger positive. The brief names
+         the favorite whenever it is within noise of the closest beach, so a
+         named favorite may be a minute or two farther than an alternative.
       4. Close to a bakery or cafe-with-pastries.
          For SF listings: the bar is 4.7★ + 1,500+ reviews. Qualifying set:
          Arsicault, Cinderella, b. patisserie, Arizmendi — all in SF.
@@ -646,7 +648,7 @@ def rank_listings(
     if not listings:
         return {}
 
-    from .walk import BAKERIES, BEACHES, SF_CENTER, TRAILS, minutes_to, nearest, is_marin, populate_drive_for_marin
+    from .walk import BAKERIES, BEACHES, SF_CENTER, TRAILS, minutes_to, preferred_or_nearest, is_marin, populate_drive_for_marin
 
     drive_map = populate_drive_for_marin(listings)
 
@@ -654,29 +656,21 @@ def rank_listings(
         if is_marin(L) and drive_map:
             # Marin: drive-time mode so the LLM doesn't see giant walking numbers
             # for SF anchors and penalize Mill Valley unfairly.
-            def _best(anchors):
-                best = None
-                for a in anchors:
-                    m = drive_map.get((L.key, a.name))
-                    if m is None: continue
-                    if best is None or m < best[1]:
-                        best = (a, m)
-                return best
             bits = ["DRIVING (Marin)"]
             sf = drive_map.get((L.key, SF_CENTER[0].name))
             if sf is not None: bits.append(f"{sf}m drive to SF")
-            t = _best(TRAILS)
+            t = preferred_or_nearest(drive_map, L, TRAILS)
             if t: bits.append(f"{t[1]}m drive trail({t[0].short})")
-            b = _best(BEACHES)
+            b = preferred_or_nearest(drive_map, L, BEACHES)
             if b: bits.append(f"{b[1]}m drive beach({b[0].short})")
-            ba = _best(BAKERIES)
+            ba = preferred_or_nearest(drive_map, L, BAKERIES)
             if ba: bits.append(f"{ba[1]}m drive bakery({ba[0].short})")
             return ", ".join(bits)
         # SF: walking.
         sf = minutes_to(walk_map, L.key, SF_CENTER[0])
-        np = nearest(walk_map, L.key, TRAILS)
-        nb = nearest(walk_map, L.key, BEACHES)
-        nba = nearest(walk_map, L.key, BAKERIES)
+        np = preferred_or_nearest(walk_map, L, TRAILS)
+        nb = preferred_or_nearest(walk_map, L, BEACHES)
+        nba = preferred_or_nearest(walk_map, L, BAKERIES)
         bits = ["WALKING (SF)"]
         if sf is not None: bits.append(f"{sf}m walk SF")
         if np: bits.append(f"{np[1]}m walk trail({np[0].short})")

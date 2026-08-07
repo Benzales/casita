@@ -225,3 +225,121 @@ def test_populate_drive_for_bakeries_with_drive_map_reuses_it(monkeypatch, tmp_p
 
     assert len(calls) == 1
     assert best[_MARIN.key][1] == 7
+
+
+# ---------- which anchor a group collapses to ----------
+#
+# The card, the score, and the ranking brief all name one anchor per group.
+# `nearest` is the plain minimum; `preferred_or_nearest` lets the favorite for
+# the listing's market take the row when the ranker cannot tell the two apart.
+
+_BAKER, _CHINA, _OCEAN = walk.BEACHES[0], walk.BEACHES[1], walk.BEACHES[2]
+_MUIR, _STINSON = walk.BEACHES[3], walk.BEACHES[4]
+_ARSICAULT, _ARIZMENDI = walk.BAKERIES[0], walk.BAKERIES[2]
+_EQUATOR = walk.BAKERIES[5]
+
+
+def _map(listing, pairs):
+    return {(listing.key, a.name): m for a, m in pairs}
+
+
+def test_preferred_or_nearest_tie_inside_a_bucket_names_the_preferred_anchor():
+    # 17 and 19 minutes are the same answer to _walk_bonus (both bucket 2).
+    travel = _map(_SF, [(_CHINA, 17), (_BAKER, 19), (_OCEAN, 44)])
+
+    assert walk.nearest(travel, _SF.key, walk.BEACHES)[0] is _CHINA
+    assert walk.preferred_or_nearest(travel, _SF, walk.BEACHES) == (_BAKER, 19)
+
+
+def test_preferred_or_nearest_real_distance_advantage_keeps_the_nearest_anchor():
+    # 9 minutes beats 19 by two whole buckets — a genuine advantage, kept.
+    travel = _map(_SF, [(_CHINA, 9), (_BAKER, 19)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.BEACHES) == (_CHINA, 9)
+
+
+def test_preferred_or_nearest_one_bucket_apart_keeps_the_nearest_anchor():
+    # 20 vs 21 is one minute, but it straddles a bucket edge: the ranker
+    # scores 20 above 21, so the preference does not get to override it.
+    travel = _map(_SF, [(_CHINA, 20), (_BAKER, 21)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.BEACHES) == (_CHINA, 20)
+
+
+def test_preferred_or_nearest_past_the_last_bucket_keeps_the_nearest_anchor():
+    # Both are past the last graded step, so both score -3 — but "too far" is
+    # not an equivalence class, and a 106-minute walk is not a 60-minute one.
+    travel = _map(_SF, [(_ARIZMENDI, 60), (_ARSICAULT, 106)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.BAKERIES) == (_ARIZMENDI, 60)
+
+
+def test_preferred_or_nearest_group_without_a_preference_matches_nearest():
+    travel = _map(_SF, [(a, 12 + i) for i, a in enumerate(walk.TRAILS)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.TRAILS) == \
+        walk.nearest(travel, _SF.key, walk.TRAILS)
+
+
+# ---------- favorites are stated per market, so they are scoped per market ----
+
+def test_preferred_or_nearest_marin_listing_prefers_the_marin_beach_over_baker():
+    # The Sausalito shape: Baker is genuinely the closest beach by drive, but
+    # the Marin favorites are Muir and Stinson. Same bucket, so Muir takes it.
+    travel = _map(_MARIN, [(_BAKER, 11), (_CHINA, 12), (_MUIR, 14), (_STINSON, 25)])
+
+    assert walk.nearest(travel, _MARIN.key, walk.BEACHES)[0] is _BAKER
+    assert walk.preferred_or_nearest(travel, _MARIN, walk.BEACHES) == (_MUIR, 14)
+
+
+def test_preferred_or_nearest_sf_listing_still_prefers_baker_over_the_marin_beaches():
+    # The mirror image: Muir and Stinson are not SF favorites, so an SF
+    # listing keeps Baker even when they are cached in the same bucket.
+    travel = _map(_SF, [(_CHINA, 17), (_BAKER, 19), (_MUIR, 18), (_STINSON, 20)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.BEACHES) == (_BAKER, 19)
+
+
+def test_preferred_or_nearest_marin_bakery_row_does_not_prefer_arsicault():
+    # The policy names an SF bakery favorite and deliberately names no Marin
+    # one, so a Marin bakery row is plain nearest even on a bucket tie.
+    travel = _map(_MARIN, [(_EQUATOR, 12), (_ARSICAULT, 13)])
+
+    assert walk.preferred_or_nearest(travel, _MARIN, walk.BAKERIES) == (_EQUATOR, 12)
+
+
+def test_preferred_or_nearest_marin_listing_takes_the_closer_of_two_favorites():
+    travel = _map(_MARIN, [(_OCEAN, 18), (_MUIR, 19), (_STINSON, 20)])
+
+    assert walk.preferred_or_nearest(travel, _MARIN, walk.BEACHES) == (_MUIR, 19)
+
+
+def test_market_of_north_of_the_bridge_is_marin():
+    assert walk.market_of(_MARIN) == walk.MARIN
+    assert walk.market_of(_SF) == walk.SF
+
+
+def test_preferred_or_nearest_uncached_preferred_anchor_keeps_the_nearest_anchor():
+    travel = _map(_SF, [(_CHINA, 17)])
+
+    assert walk.preferred_or_nearest(travel, _SF, walk.BEACHES) == (_CHINA, 17)
+
+
+def test_preferred_or_nearest_without_any_cached_anchor_returns_none():
+    assert walk.preferred_or_nearest({}, _SF, walk.BEACHES) is None
+
+
+def test_distance_bucket_beyond_the_last_step_returns_none():
+    assert walk.distance_bucket(10, sweet_spot=10) == 0
+    assert walk.distance_bucket(30, sweet_spot=10) == 3
+    assert walk.distance_bucket(31, sweet_spot=10) is None
+    assert walk.distance_bucket(None) is None
+
+
+def test_walk_bonus_across_the_scale_matches_the_original_thresholds():
+    """The buckets moved to walk.py; the points they are worth must not."""
+    from casita.rank import _walk_bonus
+
+    expected = {None: 0, 1: 15, 10: 15, 11: 10, 15: 10, 16: 5, 20: 5,
+                21: 1, 30: 1, 31: -3, 200: -3}
+    assert {m: _walk_bonus(m, sweet_spot=10) for m in expected} == expected
