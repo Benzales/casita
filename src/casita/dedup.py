@@ -94,103 +94,8 @@ def _same_property(a: Listing, b: Listing) -> bool:
     return False
 
 
-def _merge(primary: Listing, secondary: Listing) -> Listing:
-    """Field-by-field coalesce — keep primary's value if set, else fill from secondary."""
-    out = primary.model_copy(deep=True)
-    for field in [
-        "title", "address", "neighborhood", "neighborhood_resolved",
-        "price", "beds", "baths", "sqft", "pets_allowed", "dog_policy",
-        "parking", "laundry", "contact_name", "contact_phone", "contact_email",
-        "contact_url", "description", "image_url", "lat", "lng",
-    ]:
-        v_pri = getattr(out, field)
-        v_sec = getattr(secondary, field)
-        if v_pri in (None, "", "?"):
-            setattr(out, field, v_sec)
-    # Stash the alternate URL so the page can show "also on $source".
-    others = out.raw.setdefault("also_on", [])
-    others.append({"source": secondary.source, "url": secondary.url})
-    return out
-
-
-def deduplicate_db(conn) -> int:
-    """Cross-source dedup across the whole active set in the DB.
-
-    Unlike `dedupe()`, which merges in-memory listings, this finds clusters
-    across active listings already persisted and marks secondaries INACTIVE.
-    Primary picked by SOURCE_PRIORITY. Returns the number of listings
-    deactivated. Conversations and listing_status pointers are migrated to
-    the primary so we don't lose CRM context.
-    """
-    from . import storage
-    listings = storage.active_listings(conn)
-    clusters_in = listings
-    n = len(clusters_in)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    def union(i, j):
-        ri, rj = find(i), find(j)
-        if ri != rj: parent[ri] = rj
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            if _same_property(clusters_in[i], clusters_in[j]):
-                union(i, j)
-
-    clusters: dict[int, list[Listing]] = {}
-    for i, L in enumerate(clusters_in):
-        clusters.setdefault(find(i), []).append(L)
-
-    import json as _json
-    deactivated = 0
-    for cluster in clusters.values():
-        if len(cluster) < 2:
-            continue
-        cluster.sort(key=lambda L: SOURCE_PRIORITY.get(L.source, 99))
-        primary = cluster[0]
-        # Pull primary's raw blob so we can merge `also_on` into it. The DB
-        # is the source of truth, not `primary.raw` (which was loaded before
-        # we may have run dedup in a prior publish — `also_on` is cumulative).
-        prim_row = conn.execute(
-            "SELECT raw_json FROM listings WHERE key=?", (primary.key,)
-        ).fetchone()
-        prim_raw = _json.loads(prim_row[0]) if (prim_row and prim_row[0]) else {}
-        also_on = prim_raw.get("also_on", [])
-        seen_urls = {a.get("url") for a in also_on if a.get("url")}
-        for sec in cluster[1:]:
-            if sec.url and sec.url not in seen_urls:
-                also_on.append({"source": sec.source, "url": sec.url})
-                seen_urls.add(sec.url)
-            conn.execute(
-                "UPDATE interactions SET listing_key=? WHERE listing_key=?",
-                (primary.key, sec.key),
-            )
-            conn.execute(
-                "UPDATE OR REPLACE listing_status SET listing_key=? WHERE listing_key=?",
-                (primary.key, sec.key),
-            )
-            conn.execute(
-                "UPDATE attachments SET listing_key=? WHERE listing_key=?",
-                (primary.key, sec.key),
-            )
-            conn.execute("UPDATE listings SET active=0 WHERE key=?", (sec.key,))
-            deactivated += 1
-        prim_raw["also_on"] = also_on
-        conn.execute(
-            "UPDATE listings SET raw_json=? WHERE key=?",
-            (_json.dumps(prim_raw, default=str), primary.key),
-        )
-    conn.commit()
-    return deactivated
-
-
-def dedupe(listings: list[Listing]) -> list[Listing]:
-    """Cluster listings, return one merged listing per cluster.
+def _clusters(listings: list[Listing]) -> list[list[Listing]]:
+    """Group listings that look like the same property.
 
     O(n²) — fine at n<500. If we ever scrape thousands, swap in a spatial index.
     """
@@ -213,12 +118,132 @@ def dedupe(listings: list[Listing]) -> list[Listing]:
             if _same_property(listings[i], listings[j]):
                 union(i, j)
 
-    clusters: dict[int, list[Listing]] = {}
+    grouped: dict[int, list[Listing]] = {}
     for i, L in enumerate(listings):
-        clusters.setdefault(find(i), []).append(L)
+        grouped.setdefault(find(i), []).append(L)
+    return list(grouped.values())
 
+
+def pending_duplicates(listings: list[Listing]) -> int:
+    """How many listings `deduplicate_db` would deactivate. Writes nothing.
+
+    Lets the read-only render path notice a canonical DB that still needs a
+    dedup pass without becoming a writer itself.
+    """
+    return sum(len(cluster) - 1 for cluster in _clusters(listings))
+
+
+def _merge(primary: Listing, secondary: Listing) -> Listing:
+    """Field-by-field coalesce — keep primary's value if set, else fill from secondary."""
+    out = primary.model_copy(deep=True)
+    for field in [
+        "title", "address", "neighborhood", "neighborhood_resolved",
+        "price", "beds", "baths", "sqft", "pets_allowed", "dog_policy",
+        "parking", "laundry", "contact_name", "contact_phone", "contact_email",
+        "contact_url", "description", "image_url", "lat", "lng",
+    ]:
+        v_pri = getattr(out, field)
+        v_sec = getattr(secondary, field)
+        if v_pri in (None, "", "?"):
+            setattr(out, field, v_sec)
+    # Stash the alternate URL so the page can show "also on $source".
+    others = out.raw.setdefault("also_on", [])
+    others.append({"source": secondary.source, "url": secondary.url})
+    return out
+
+
+def _merge_status(conn, primary_key: str, secondary_key: str) -> None:
+    """Move a secondary's funnel status onto the primary; newest row wins.
+
+    `UPDATE OR REPLACE listing_status SET listing_key=?` looks like the obvious
+    move, but when both keys already have a row SQLite resolves the primary-key
+    collision by DELETING the primary's row — silently trading a `shortlist`
+    with a scheduled viewing for whatever the duplicate happened to say. So
+    reconcile first, then drop the secondary's row.
+    """
+    sec = conn.execute(
+        "SELECT status, status_note, viewing_at, updated_at FROM listing_status "
+        "WHERE listing_key=?",
+        (secondary_key,),
+    ).fetchone()
+    if sec is None:
+        return
+    prim = conn.execute(
+        "SELECT updated_at FROM listing_status WHERE listing_key=?", (primary_key,)
+    ).fetchone()
+    if prim is None:
+        conn.execute(
+            "UPDATE listing_status SET listing_key=? WHERE listing_key=?",
+            (primary_key, secondary_key),
+        )
+        return
+    # set_status() always stamps CURRENT_TIMESTAMP, so these sort as text.
+    if (sec[3] or "") > (prim[0] or ""):
+        conn.execute(
+            "UPDATE listing_status SET status=?, status_note=?, viewing_at=?, "
+            "updated_at=? WHERE listing_key=?",
+            (sec[0], sec[1], sec[2], sec[3], primary_key),
+        )
+    conn.execute("DELETE FROM listing_status WHERE listing_key=?", (secondary_key,))
+
+
+def deduplicate_db(conn) -> int:
+    """Cross-source dedup across the whole active set in the DB.
+
+    Unlike `dedupe()`, which merges in-memory listings, this finds clusters
+    across active listings already persisted and marks secondaries INACTIVE.
+    Primary picked by SOURCE_PRIORITY. Returns the number of listings
+    deactivated. Everything keyed to a secondary — conversations, funnel
+    status, attachments, votes, and the undo log — moves to the primary so we
+    don't lose CRM context or preference signal.
+
+    This writes, so it must run inside a canonical write window (see
+    `search`). Rendering pulls the DB read-only and discards the copy.
+    """
+    from . import storage
+    listings = storage.active_listings(conn)
+
+    import json as _json
+    deactivated = 0
+    for cluster in _clusters(listings):
+        if len(cluster) < 2:
+            continue
+        cluster.sort(key=lambda L: SOURCE_PRIORITY.get(L.source, 99))
+        primary = cluster[0]
+        # Pull primary's raw blob so we can merge `also_on` into it. The DB
+        # is the source of truth, not `primary.raw` (which was loaded before
+        # we may have run dedup in a prior publish — `also_on` is cumulative).
+        prim_row = conn.execute(
+            "SELECT raw_json FROM listings WHERE key=?", (primary.key,)
+        ).fetchone()
+        prim_raw = _json.loads(prim_row[0]) if (prim_row and prim_row[0]) else {}
+        also_on = prim_raw.get("also_on", [])
+        seen_urls = {a.get("url") for a in also_on if a.get("url")}
+        for sec in cluster[1:]:
+            if sec.url and sec.url not in seen_urls:
+                also_on.append({"source": sec.source, "url": sec.url})
+                seen_urls.add(sec.url)
+            for table in ("interactions", "attachments", "votes", "actions"):
+                conn.execute(
+                    f"UPDATE {table} SET listing_key=? WHERE listing_key=?",
+                    (primary.key, sec.key),
+                )
+            _merge_status(conn, primary.key, sec.key)
+            conn.execute("UPDATE listings SET active=0 WHERE key=?", (sec.key,))
+            deactivated += 1
+        prim_raw["also_on"] = also_on
+        conn.execute(
+            "UPDATE listings SET raw_json=? WHERE key=?",
+            (_json.dumps(prim_raw, default=str), primary.key),
+        )
+    conn.commit()
+    return deactivated
+
+
+def dedupe(listings: list[Listing]) -> list[Listing]:
+    """Cluster listings, return one merged listing per cluster."""
     merged: list[Listing] = []
-    for cluster in clusters.values():
+    for cluster in _clusters(listings):
         # Sort by source priority — primary first.
         cluster.sort(key=lambda L: SOURCE_PRIORITY.get(L.source, 99))
         primary = cluster[0]

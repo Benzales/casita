@@ -149,15 +149,46 @@ def search(headless: bool, concurrency: int, enrich_zillow: bool, refresh_cache:
 
     def _apply():
         with storage.connect() as conn:
-            return storage.upsert_run(conn, listings, succeeded_sources=succeeded)
+            run_id, new_count = storage.upsert_run(
+                conn, listings, succeeded_sources=succeeded
+            )
+            # Cross-source dedup belongs here, in the canonical write window,
+            # so the deactivations get pushed back to GCS. It used to run in
+            # _render_site — but `publish` renders from a read_only pull, and
+            # that temp copy is dropped without a push, so every dedup write
+            # was discarded (same shape as the walk.py route-cache bug).
+            deactivated = dedup.deduplicate_db(conn)
+            return run_id, new_count, deactivated
 
-    run_id, new_count = _retry_canonical(local, _apply)
+    run_id, new_count, deactivated = _retry_canonical(local, _apply)
     console.print(
         f"\n[green]run #{run_id}[/green]: {len(listings)} listings this run "
-        f"(succeeded: {succeeded or 'NONE'}), {new_count} new · "
+        f"(succeeded: {succeeded or 'NONE'}), {new_count} new, "
+        f"{deactivated} deduped · "
         f"db: {storage.db_path() if local else 'GCS canonical'}"
     )
     _print_table(listings)
+
+
+@cli.command(name="dedup")
+@click.option("--local", is_flag=True, help="Skip GCS sync; operate on the local DB only.")
+def dedup_cmd(local: bool):
+    """Collapse cross-source duplicates in the canonical DB.
+
+    `search` does this at the end of every run, so this verb is mostly a
+    backfill: dedup used to run while rendering, inside a read-only pull whose
+    writes were thrown away, so a canonical DB written by the old code still
+    has every duplicate active. Run it once to catch those up.
+    """
+    def _apply():
+        with storage.connect() as conn:
+            return dedup.deduplicate_db(conn)
+
+    deactivated = _retry_canonical(local, _apply)
+    console.print(
+        f"[green]dedup:[/green] deactivated {deactivated} duplicate listings · "
+        f"db: {storage.db_path() if local else 'GCS canonical'}"
+    )
 
 
 @cli.command()
@@ -1049,16 +1080,26 @@ def _generate_og_images(output_dir: Path, listings: list[Listing], run=None) -> 
 
 
 def _render_site(filename: str, output_dir: Path) -> dict[str, int | Path]:
+    """Render the site from whatever the DB currently holds.
+
+    Read-only by design: `publish` and the publisher daemon render from a
+    read_only GCS pull, which is discarded rather than pushed, so anything
+    written here would be silently lost. Cross-source dedup therefore runs in
+    `search`, inside the canonical write window.
+    """
     with storage.connect() as conn:
-        # Cross-source dedup across the whole active set BEFORE we render —
-        # catches duplicates that landed in separate scrape runs.
-        deactivated = dedup.deduplicate_db(conn)
-        if deactivated:
-            console.print(f"[bold]dedup:[/bold] deactivated {deactivated} duplicate listings")
         status_rows = conn.execute("SELECT listing_key, status FROM listing_status").fetchall()
         status_map = {r[0]: r[1] for r in status_rows}
         listings = rank(storage.active_listings(conn), status_map=status_map,
                         vote_scores=_vote_scores(conn))
+        # Read-only check, not a merge: say so loudly rather than quietly
+        # publishing the same property twice.
+        pending = dedup.pending_duplicates(listings)
+        if pending:
+            console.print(
+                f"[yellow]dedup:[/yellow] {pending} duplicate listing(s) still active — "
+                f"rendering them as-is; run `casita dedup` to merge them"
+            )
         run = storage.latest_run(conn)
         walk_map = walk.populate_for(listings)
         drive_map = walk.populate_drive_for_marin(listings)
