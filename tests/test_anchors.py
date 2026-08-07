@@ -55,6 +55,63 @@ def test_build_report_unknown_destination_counts_as_retired(tmp_path):
     assert all(e.stats.rows == 0 for e in report.entries)
 
 
+def test_build_report_legacy_cache_without_mode_column_reads_as_walk(tmp_path):
+    """Caches predating the drive work have no `mode` column. walk._ensure_cache
+    migrates them; this command is read-only, so it reads the legacy shape
+    instead of reporting the table as unreadable.
+    """
+    db = tmp_path / "legacy.sqlite"
+    baker = walk.BEACHES[0]
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """CREATE TABLE walk_cache (
+                from_lat REAL, from_lng REAL,
+                to_lat REAL, to_lng REAL,
+                minutes INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (from_lat, from_lng, to_lat, to_lng)
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO walk_cache (from_lat, from_lng, to_lat, to_lng, minutes, source) "
+            "VALUES (?,?,?,?,?,?)",
+            (37.0, -122.0, walk._rnd(baker.lat), walk._rnd(baker.lng), 12, "api"),
+        )
+        conn.commit()
+
+    report = anchors.build_report(db)
+    stats = {e.anchor.short: e.stats for e in report.entries}["Baker Beach"]
+
+    assert report.total_rows == 1
+    assert stats.median_walk == 12
+    assert stats.median_drive is None
+    assert (stats.rows, stats.api) == (1, 1)
+
+
+def test_anchors_command_legacy_cache_renders_table(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "120")
+    db = tmp_path / "legacy.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """CREATE TABLE walk_cache (
+                from_lat REAL, from_lng REAL,
+                to_lat REAL, to_lng REAL,
+                minutes INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (from_lat, from_lng, to_lat, to_lng)
+            )"""
+        )
+        conn.commit()
+
+    result = CliRunner().invoke(casita.cli, ["anchors", "--cache", str(db)])
+
+    assert result.exit_code == 0
+    assert "Baker Beach" in result.output
+    assert "no readable walk_cache" not in result.output
+
+
 def test_build_report_missing_cache_raises_cache_unavailable(tmp_path):
     with pytest.raises(anchors.CacheUnavailable):
         anchors.build_report(tmp_path / "nope.sqlite")

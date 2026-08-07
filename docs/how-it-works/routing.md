@@ -63,7 +63,9 @@ be a nonsense number on a card.
 Without `--cache` the command reads `CASITA_ROUTE_CACHE_DB`, then the default
 `~/.casita/routes_cache.sqlite`. It is read-only in both directions: it opens the
 cache with SQLite's `mode=ro`, never calls the Routes API, and never populates a
-missing route. A missing or empty cache prints a short message instead of failing.
+missing route. A missing or empty cache prints a short message instead of failing,
+and a cache old enough to predate the `mode` column is read as the walk rows it
+holds rather than migrated in place.
 
 !!! warning "Google Maps cost"
 

@@ -92,8 +92,15 @@ def _read_rows(path: Path) -> list[tuple[float, float, str, str, int]]:
     # mode=ro so inspecting a committed fixture can never write to it.
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(walk_cache)")]
+        if not columns:
+            raise CacheUnavailable(f"{path} has no walk_cache table")
+        # Caches older than the drive-time work have no `mode` column;
+        # walk._ensure_cache migrates them, but this command is read-only and
+        # must not, so read the legacy shape as the walk rows it holds.
+        mode = "mode" if "mode" in columns else "'walk'"
         return conn.execute(
-            "SELECT to_lat, to_lng, mode, source, minutes FROM walk_cache"
+            f"SELECT to_lat, to_lng, {mode}, source, minutes FROM walk_cache"
         ).fetchall()
     except sqlite3.DatabaseError as e:
         raise CacheUnavailable(f"{path} has no readable walk_cache table ({e})") from e
