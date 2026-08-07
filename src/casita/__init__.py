@@ -7,11 +7,12 @@ import urllib.parse
 from pathlib import Path
 
 import click
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from . import craigslist, dedup, html, llm, redfin, storage, walk, zillow, zumper
+from . import anchors, craigslist, dedup, html, llm, redfin, storage, walk, zillow, zumper
 from .browser import context
 from .models import Listing
 from .rank import rank, score
@@ -680,6 +681,64 @@ def show():
     if run:
         console.print(f"last run #{run['id']} at {run['finished_at']}")
     _print_table(listings, limit=60)
+
+
+@cli.command(name="anchors")
+@click.option(
+    "--cache",
+    "cache_override",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Route cache SQLite file. Defaults to $CASITA_ROUTE_CACHE_DB, "
+         "then ~/.casita/routes_cache.sqlite.",
+)
+def anchors_cmd(cache_override: Path | None):
+    """Show the routing anchors and what the route cache knows about them.
+
+    Read-only: never calls the Routes API and never writes to the cache.
+    Try `casita anchors --cache fixtures/demo.sqlite` on a fresh clone.
+    """
+    path = anchors.cache_path(cache_override)
+    try:
+        report = anchors.build_report(path)
+    except anchors.CacheUnavailable as e:
+        console.print(f"[yellow]{e}[/yellow]")
+        console.print(
+            "pass [bold]--cache fixtures/demo.sqlite[/bold] to inspect the committed fixture."
+        )
+        return
+
+    table = Table(title=f"routing anchors — cache: {path}", box=box.SIMPLE_HEAD)
+    for col in ["anchor", "group", "rating", "pid", "routed", "rows", "walk", "drive", "api/hav"]:
+        table.add_column(col)
+    previous_group = None
+    for e in report.entries:
+        new_group = e.group != previous_group
+        if new_group and previous_group is not None:
+            table.add_section()
+        table.add_row(
+            e.anchor.short,
+            e.group if new_group else "",
+            anchors.format_rating(e.anchor),
+            "✓" if e.anchor.place_id else "—",
+            "+".join(e.modes),
+            str(e.stats.rows) if e.stats.rows else "—",
+            anchors.format_minutes(e.stats.median_walk),
+            anchors.format_minutes(e.stats.median_drive),
+            anchors.format_split(e.stats),
+        )
+        previous_group = e.group
+    console.print(table)
+
+    legend = " · ".join(f"{mode} = {fn}" for mode, fn in anchors.POPULATED_BY.items())
+    console.print(f"[dim]routed: {legend}. walk/drive are median cached minutes; "
+                  f"api/hav is how many rows are real Routes answers vs haversine fallback.[/dim]")
+    summary = f"{len(report.entries)} anchors · {report.total_rows:,} cached route rows"
+    if report.retired_destinations:
+        summary += f" · {report.retired_destinations} cached destination(s) match no current anchor"
+    console.print(summary)
+    if not report.total_rows:
+        console.print("[yellow]cache is empty — run a search or use --cache fixtures/demo.sqlite[/yellow]")
 
 
 @cli.command()
