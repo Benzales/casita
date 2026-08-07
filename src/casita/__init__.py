@@ -170,6 +170,27 @@ def search(headless: bool, concurrency: int, enrich_zillow: bool, refresh_cache:
     _print_table(listings)
 
 
+@cli.command(name="dedup")
+@click.option("--local", is_flag=True, help="Skip GCS sync; operate on the local DB only.")
+def dedup_cmd(local: bool):
+    """Collapse cross-source duplicates in the canonical DB.
+
+    `search` does this at the end of every run, so this verb is mostly a
+    backfill: dedup used to run while rendering, inside a read-only pull whose
+    writes were thrown away, so a canonical DB written by the old code still
+    has every duplicate active. Run it once to catch those up.
+    """
+    def _apply():
+        with storage.connect() as conn:
+            return dedup.deduplicate_db(conn)
+
+    deactivated = _retry_canonical(local, _apply)
+    console.print(
+        f"[green]dedup:[/green] deactivated {deactivated} duplicate listings · "
+        f"db: {storage.db_path() if local else 'GCS canonical'}"
+    )
+
+
 @cli.command()
 @click.option("--address", help="Address to match the listing (or create one if not found).")
 @click.option("--key", help="Existing listing key (source:source_id) — overrides --address.")
@@ -1071,6 +1092,14 @@ def _render_site(filename: str, output_dir: Path) -> dict[str, int | Path]:
         status_map = {r[0]: r[1] for r in status_rows}
         listings = rank(storage.active_listings(conn), status_map=status_map,
                         vote_scores=_vote_scores(conn))
+        # Read-only check, not a merge: say so loudly rather than quietly
+        # publishing the same property twice.
+        pending = dedup.pending_duplicates(listings)
+        if pending:
+            console.print(
+                f"[yellow]dedup:[/yellow] {pending} duplicate listing(s) still active — "
+                f"rendering them as-is; run `casita dedup` to merge them"
+            )
         run = storage.latest_run(conn)
         walk_map = walk.populate_for(listings)
         drive_map = walk.populate_drive_for_marin(listings)

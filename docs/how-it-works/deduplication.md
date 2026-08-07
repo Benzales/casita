@@ -54,12 +54,23 @@ There are two dedup paths:
 The database pass has to run inside a write window. `publish` and the publisher
 daemon render from a read-only pull of the canonical database, and that copy is
 discarded instead of pushed back, so a dedup pass there would produce a correct
-page and no lasting record of the merge.
+page and no lasting record of the merge. Rendering only counts what is still
+unmerged, via `pending_duplicates()`, and prints a warning.
+
+`casita dedup` runs the database pass on its own, in a write window. It exists
+mostly as a backfill for databases written before dedup moved out of the
+renderer, where the merges never persisted.
 
 The database pass marks secondary listings inactive, moves conversations,
-status rows, and attachments to the primary listing, and records secondary
-source URLs in `raw_json.also_on`. Listing pages render those alternate URLs as
-additional source links.
+attachments, votes, and the undo log to the primary listing, and records
+secondary source URLs in `raw_json.also_on`. Listing pages render those
+alternate URLs as additional source links.
+
+Funnel status is the one row that cannot simply be re-keyed, because
+`listing_status` is keyed by listing and both duplicates may already have a
+row. Casita keeps whichever row was updated most recently and drops the other,
+so merging never downgrades a shortlisted listing with a scheduled viewing back
+to whatever the duplicate said.
 
 ## Ways This Could Go Further
 
