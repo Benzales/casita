@@ -155,7 +155,7 @@ def _seed_listing(path, *, key="zillow:1", lat=37.78, lng=-122.46, address="1 De
         conn.commit()
 
 
-def test_build_listing_report_marks_nearest_per_group_and_mode(tmp_path):
+def test_build_listing_report_marks_the_card_row_per_group_and_mode(tmp_path):
     db = tmp_path / "routes.sqlite"
     lat, lng = 37.78, -122.46
     china, baker = walk.BEACHES[1], walk.BEACHES[0]
@@ -179,14 +179,15 @@ def test_build_listing_report_marks_nearest_per_group_and_mode(tmp_path):
 
     L = Listing(source="zillow", source_id="1", url="", lat=lat, lng=lng)
     report = anchors.build_listing_report(db, L)
-    nearest = {(r.group, r.mode): r.anchor.short for r in report.routes if r.nearest}
+    on_card = {(r.group, r.mode): r.anchor.short for r in report.routes if r.on_card}
 
     assert len(report.routes) == 4
-    # Baker is 19m and hidden behind China at 17m — the collapse the card makes.
-    assert nearest[("beaches", "walk")] == "China Beach"
-    assert nearest[("beaches", "drive")] == "Baker Beach"
-    assert nearest[("trails", "walk")] == "Mountain Lake Park"
-    assert [r.anchor.short for r in report.routes if not r.nearest] == ["Baker Beach"]
+    # China is 2 minutes closer, which lands in the same scoring bucket as
+    # Baker — so the preferred beach takes the row and China is the collapse.
+    assert on_card[("beaches", "walk")] == "Baker Beach"
+    assert on_card[("beaches", "drive")] == "Baker Beach"
+    assert on_card[("trails", "walk")] == "Mountain Lake Park"
+    assert [r.anchor.short for r in report.routes if not r.on_card] == ["China Beach"]
     assert walk.SF_CENTER[0] in report.uncached
 
 
@@ -248,10 +249,11 @@ def test_anchors_command_listing_on_demo_fixture_shows_collapsed_anchors(monkeyp
     ])
 
     assert result.exit_code == 0
-    # China Beach is what the card shows; Baker Beach is what it hides.
+    # Baker Beach is what the card shows — 19m against China Beach's 17m, a
+    # gap the ranker scores identically. China is what the collapse hides.
     assert "China Beach" in result.output
     assert "Baker Beach" in result.output
-    assert "nearest" in result.output
+    assert "◀ on card" in result.output
     assert "18 cached routes · the card shows 3" in result.output
 
 

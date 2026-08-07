@@ -61,7 +61,7 @@ def _scrub(s: str | None) -> str | None:
         s = pat.sub("[redacted]", s)
     return s
 from .models import Listing
-from .walk import BAKERIES, BEACHES, PRESIDIO_GATES, TRAILS, minutes_to, nearest
+from .walk import BAKERIES, BEACHES, PRESIDIO_GATES, TRAILS, minutes_to, preferred_or_nearest
 
 ROOT = Path(__file__).parent.parent.parent
 
@@ -292,15 +292,8 @@ def _render_kv(L: Listing, walk_map, drive_map, drive_bakery) -> str:
 
     if is_marin and drive_map:
         from .walk import SF_CENTER as _SFC
-        def _best(anchors):
-            best = None
-            for a in anchors:
-                m = drive_map.get((L.key, a.name))
-                if m is None: continue
-                if best is None or m < best[1]: best = (a, m)
-            return best
         for label, anchors in [("trail", TRAILS), ("beach", BEACHES), ("bakery", BAKERIES)]:
-            b = _best(anchors)
+            b = preferred_or_nearest(drive_map, L.key, anchors)
             if b:
                 a, m = b
                 link = _anchor_link_html(a, origin=origin, mode="driving")
@@ -310,17 +303,17 @@ def _render_kv(L: Listing, walk_map, drive_map, drive_bakery) -> str:
             link = _anchor_link_html(_SFC[0], origin=origin, mode="driving")
             rows.append(row("to sf", f'{sf} min{DRIVE_SUFFIX} · {link}'))
     elif walk_map is not None:
-        np = nearest(walk_map, L.key, TRAILS)
+        np = preferred_or_nearest(walk_map, L.key, TRAILS)
         if np:
             a, m = np
             link = _anchor_link_html(a, origin=origin, mode="walking")
             rows.append(row("trail", f'{m} min{WALK_SUFFIX} · {link}', _walk_class(m)))
-        nb = nearest(walk_map, L.key, BEACHES)
+        nb = preferred_or_nearest(walk_map, L.key, BEACHES)
         if nb:
             a, m = nb
             link = _anchor_link_html(a, origin=origin, mode="walking")
             rows.append(row("beach", f'{m} min{WALK_SUFFIX} · {link}', _walk_class(m)))
-        nba = nearest(walk_map, L.key, BAKERIES)
+        nba = preferred_or_nearest(walk_map, L.key, BAKERIES)
         if nba:
             a, m = nba
             if m > 45 and drive_bakery:

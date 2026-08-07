@@ -69,9 +69,9 @@ holds rather than migrated in place.
 
 ## Seeing what the card drops
 
-`walk.nearest` collapses each anchor group to its single closest member, so a
-listing with 18 cached distances renders as three rows on the card. `--listing`
-shows all of them:
+`walk.preferred_or_nearest` collapses each anchor group to a single member, so
+a listing with 18 cached distances renders as three rows on the card.
+`--listing` shows all of them:
 
 ```bash
 uv run casita anchors --listing central-richmond-2103004834 --cache fixtures/demo.sqlite
@@ -80,24 +80,26 @@ uv run casita anchors --listing central-richmond-2103004834 --cache fixtures/dem
 ```text
   anchor               group      mode   minutes   source      card
  ────────────────────────────────────────────────────────────────────────
-  China Beach          beaches    walk   17m       haversine   ◀ nearest
-  Baker Beach                     walk   19m       haversine
+  China Beach          beaches    walk   17m       haversine
+  Baker Beach                     walk   19m       haversine   ◀ on card
   Ocean Beach                     walk   52m       haversine
   ...
-  Mountain Lake Park   trails     walk   21m       haversine   ◀ nearest
+  Mountain Lake Park   trails     walk   21m       haversine   ◀ on card
   Inspiration Pt                  walk   40m       haversine
   Lover's Lane                    walk   46m       haversine
   Tunnel Tops                     walk   55m       haversine
   ...
-18 cached routes · the card shows 3 (walk.nearest keeps the minimum per group, per mode)
+18 cached routes · the card shows 3 (walk.preferred_or_nearest keeps one per group, per mode)
 ```
 
 The `card` column marks the row that survives the collapse. The rest is what the
 card discards, and it changes the reading: this listing is 21 minutes from one
 Presidio entrance and 40–55 from every other one, so "21 min trail" is a better
-number than the listing's trail access really is. The beach row is a sharper
-case — the card shows China Beach at 17 minutes and hides Baker Beach at 19,
-even though the ranking prompt in `llm.py` treats Baker as the preferred beach.
+number than the listing's trail access really is. The beach row shows the other
+half of the rule: Baker Beach takes the row at 19 minutes even though China
+Beach is 17, because Baker is the preferred beach and two minutes is a gap the
+ranker already scores as a tie. See
+[Ranking](ranking.md#which-anchor-gets-named) for where that margin comes from.
 
 `--listing` takes a slug (`central-richmond-2103004834`) or a
 `source:source_id` key (`zillow:2103004834`). Listings and routes normally live

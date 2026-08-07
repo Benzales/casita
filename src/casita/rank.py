@@ -32,19 +32,20 @@ def _hood_fallback_bonus(listing: Listing) -> int:
     return 0
 
 
+# What each of walk.distance_bucket's steps is worth. Sigmoid-ish: a 5-min
+# walk should clearly beat 20-min, but 20 vs 25 is noise. Anything past the
+# last step (bucket None) is simply too far.
+_BUCKET_POINTS = {0: 15, 1: 10, 2: 5, 3: 1}
+
+
 def _walk_bonus(minutes: int | None, *, sweet_spot: int) -> int:
-    """Sigmoid-ish: a 5-min walk should clearly beat 20-min, but 20 vs 25 is noise."""
+    """Score a travel time. The buckets are shared with walk.distance_bucket,
+    which is what lets the card break anchor ties without inventing a second,
+    unrelated notion of "close enough"."""
     if minutes is None:
         return 0
-    if minutes <= sweet_spot:
-        return 15
-    if minutes <= sweet_spot + 5:
-        return 10
-    if minutes <= sweet_spot + 10:
-        return 5
-    if minutes <= sweet_spot + 20:
-        return 1
-    return -3
+    from .walk import distance_bucket
+    return _BUCKET_POINTS.get(distance_bucket(minutes, sweet_spot=sweet_spot), -3)
 
 
 def score(listing: Listing, walk_map: dict | None = None) -> int:
@@ -62,10 +63,13 @@ def score(listing: Listing, walk_map: dict | None = None) -> int:
 
     # Walk times — Presidio is primary.
     if walk_map is not None:
-        # Use minimum of presidio gates / beaches as the listing's value.
-        from .walk import BEACHES, PRESIDIO_GATES, nearest
-        np = nearest(walk_map, listing.key, PRESIDIO_GATES)
-        nb = nearest(walk_map, listing.key, BEACHES)
+        # The listing's value for each group is the anchor the card names.
+        # preferred_or_nearest only ever swaps within a bucket, so the score
+        # is identical to the plain minimum's — using it here keeps scoring,
+        # the card, and the ranking brief talking about the same anchor.
+        from .walk import BEACHES, PRESIDIO_GATES, preferred_or_nearest
+        np = preferred_or_nearest(walk_map, listing.key, PRESIDIO_GATES)
+        nb = preferred_or_nearest(walk_map, listing.key, BEACHES)
         if np:
             s += _walk_bonus(np[1], sweet_spot=10) * 2  # weighted ×2 — stated priority
         if nb:

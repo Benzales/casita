@@ -13,6 +13,11 @@ local DB (~/.casita/routes_cache.sqlite, table `walk_cache`) keyed
 by rounded lat/lng — re-runs are free, including the publisher daemon's
 read-only renders (issue #4).
 
+Each group collapses to one anchor for display and for the ranking brief.
+`nearest` is the plain minimum; `preferred_or_nearest` is what callers should
+use — it names the household's favorite when the favorite is close enough
+that the ranker cannot tell the two apart.
+
 Cached rows record their `source`. An 'api' row is final. A 'haversine' row
 is only a straight-line guess, so it is re-fetched once the Routes API is
 available — otherwise the first key-less run would freeze that estimate
@@ -43,21 +48,27 @@ class Anchor:
     # Google Places place_id — drives the maps deep-link to the actual place
     # panel (reviews/hours/photos) rather than a generic search.
     place_id: str | None = None
+    # The household's stated favorite within its group (see the PREFERENCES
+    # block in llm.py). Only breaks ties inside a distance bucket — see
+    # preferred_or_nearest.
+    preferred: bool = False
 
 
+# preferred=True marks the beaches the ranking prompt calls out by name:
+# Baker in SF, Muir / Stinson in Marin.
 BEACHES: list[Anchor] = [
-    Anchor("Baker Beach",   "Baker Beach",   37.7935, -122.4836, place_id="ChIJp_hAi_yGhYARGdXAfU1rPYs"),
+    Anchor("Baker Beach",   "Baker Beach",   37.7935, -122.4836, place_id="ChIJp_hAi_yGhYARGdXAfU1rPYs", preferred=True),
     Anchor("China Beach",   "China Beach",   37.7895, -122.4910, place_id="ChIJDSFWGgCHhYAR3kcTq2vIdVQ"),
     Anchor("Ocean Beach",   "Ocean Beach",   37.7693, -122.5117, place_id="ChIJY8btaZSHhYAR_GctC494Hoo"),
-    Anchor("Muir Beach",    "Muir Beach",    37.8607, -122.5760, place_id="ChIJ7zeudX6FhYARq7-NVf7dhgk"),
-    Anchor("Stinson Beach", "Stinson Beach", 37.9006, -122.6446, place_id="ChIJLZ_NrZKThYARujlCxy63w78"),
+    Anchor("Muir Beach",    "Muir Beach",    37.8607, -122.5760, place_id="ChIJ7zeudX6FhYARq7-NVf7dhgk", preferred=True),
+    Anchor("Stinson Beach", "Stinson Beach", 37.9006, -122.6446, place_id="ChIJLZ_NrZKThYARujlCxy63w78", preferred=True),
 ]
 
 BAKERIES: list[Anchor] = [
     # Curated via Places API. SF threshold: ≥4.7★ AND ≥1,500 reviews. Marin
     # threshold: ≥4.5★ AND ≥100 reviews. Bakeries + cafes-with-pastries only.
     # place_id values drive the maps deep-link to the actual place panel.
-    Anchor("Arsicault Bakery (Inner Richmond)",  "Arsicault",     37.7834, -122.4593, 4.8, 3148, "ChIJJ09d9DmHhYARkrToDt9JCy8"),
+    Anchor("Arsicault Bakery (Inner Richmond)",  "Arsicault",     37.7834, -122.4593, 4.8, 3148, "ChIJJ09d9DmHhYARkrToDt9JCy8", preferred=True),
     # Cinderella dropped — too close to Arsicault and a notch below.
     Anchor("b. patisserie (Lower Pac Heights)",  "b. patisserie", 37.7878, -122.4408, 4.7, 2870, "ChIJ59WgYcmAhYARu5gLD0FVpw4"),
     Anchor("Arizmendi Bakery (Inner Sunset)",    "Arizmendi",     37.7634, -122.4664, 4.7, 1972, "ChIJMdUfNVyHhYAR7pvCohDZC70"),
@@ -71,6 +82,8 @@ BAKERIES: list[Anchor] = [
 
 # Trail access — using named places (not street corners) so map links land on
 # something useful: park entrances and trailheads with reviews/photos.
+# No preferred trailhead: the brief names a favorite beach and a favorite
+# bakery but is deliberately silent here, so trails stay purely nearest-wins.
 TRAILS: list[Anchor] = [
     Anchor("Mountain Lake Park (Inner Richmond entry)", "Mountain Lake Park",
            37.7873, -122.4697, place_id="ChIJqfCTeBiHhYARt_0t7D65SWU"),
@@ -425,13 +438,7 @@ def populate_drive_for_bakeries(listings, drive_map=None):
     for L in listings:
         if not is_marin(L):
             continue
-        best: tuple[Anchor, int] | None = None
-        for a in BAKERIES:
-            m = drive_map.get((L.key, a.name))
-            if m is None:
-                continue
-            if best is None or m < best[1]:
-                best = (a, m)
+        best = preferred_or_nearest(drive_map, L.key, BAKERIES)
         if best:
             out[L.key] = best
     return out
@@ -463,3 +470,76 @@ def nearest(walk_map: dict[tuple[str, str], int], listing_key: str, anchors: lis
         if best is None or m < best[1]:
             best = (a, m)
     return best
+
+
+# ---------- distance buckets, and the preference they let us honor ----------
+#
+# rank._walk_bonus scores travel time in steps, not minutes: "a 5-min walk
+# should clearly beat 20-min, but 20 vs 25 is noise." Those steps are the only
+# statement anywhere in the codebase about when two travel times are the same
+# answer, which makes them the natural — and the only non-arbitrary — margin
+# for preferring one anchor over another.
+#
+# The edges live here rather than in rank.py so that the dependency keeps
+# pointing the way it already does (rank imports walk, never the reverse) and
+# so this module needs no imports to answer a question about its own distances.
+# rank.py owns what a bucket is worth in points; walk.py owns where the
+# boundaries fall.
+_BUCKET_EDGES = (0, 5, 10, 20)  # minutes past the sweet spot
+
+
+def distance_bucket(minutes: int | None, *, sweet_spot: int = 10) -> int | None:
+    """Which equivalence class a travel time falls in. Lower = closer.
+
+    None means the scale has stopped resolving: either there is no time at
+    all, or it is far enough past the sweet spot that the ranker gives up
+    grading it. Two None results are not equal — 40 minutes and 100 minutes
+    are both "too far", which is not the same as being the same walk.
+    """
+    if minutes is None:
+        return None
+    for i, edge in enumerate(_BUCKET_EDGES):
+        if minutes <= sweet_spot + edge:
+            return i
+    return None
+
+
+def preferred_or_nearest(
+    travel_map: dict[tuple[str, str], int],
+    listing_key: str,
+    anchors: list[Anchor],
+    *,
+    sweet_spot: int = 10,
+) -> tuple[Anchor, int] | None:
+    """The anchor to name for this group — nearest, unless a favorite ties it.
+
+    The household has favorites (Baker, Arsicault) that plain `nearest` can
+    never surface: one minute in China Beach's favor hides Baker from the
+    card, the detail page, and the ranking brief alike. So a preferred anchor
+    wins when it lands in the same distance bucket as the closest one — a tie
+    the ranker itself already scores identically.
+
+    A real distance advantage is never overridden: if the closest anchor sits
+    in a strictly better bucket, it stays. Groups with no preferred member
+    (trails) behave exactly like `nearest`.
+
+    Works on any map keyed by (listing key, anchor name), so drive-time Marin
+    listings get the same treatment against their own favorites.
+    """
+    best = nearest(travel_map, listing_key, anchors)
+    if best is None or best[0].preferred:
+        return best
+    bucket = distance_bucket(best[1], sweet_spot=sweet_spot)
+    if bucket is None:
+        # The nearest anchor is already past the last graded step. Nothing out
+        # there is "equivalent" in any useful sense, so leave the honest
+        # minimum alone rather than naming a favorite twice as far away.
+        return best
+    ties: list[tuple[Anchor, int]] = []
+    for a in anchors:
+        m = travel_map.get((listing_key, a.name))
+        if a.preferred and m is not None and distance_bucket(m, sweet_spot=sweet_spot) == bucket:
+            ties.append((a, m))
+    # More than one favorite can tie (Muir and Stinson both do, from Marin);
+    # the closer favorite gets the row.
+    return min(ties, key=lambda t: t[1]) if ties else best
