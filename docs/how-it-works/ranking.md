@@ -43,9 +43,17 @@ score cannot move, by construction. Past the last step the scale stops
 resolving (40 minutes and 100 minutes are both simply "too far"), so the rule
 stops there too rather than promoting a favorite twice as far away.
 
-Groups with no stated favorite — trails — are unaffected and still resolve to
-the plain minimum. Drive-routed Marin listings get the same treatment against
-their own favorites, Muir and Stinson.
+Favorites are stated per market, so they are scoped per market. The policy
+names Baker for SF and Muir / Stinson for Marin, and it names Arsicault only
+under "For SF listings" — the Marin bakery bar is deliberately "don't
+over-penalize", not a pick. `Anchor.preferred_in` carries the markets that
+prefer an anchor, and `walk.market_of` decides which set applies using the
+same north-of-37.84 test that chooses walk-vs-drive routing. Without that
+scoping a Sausalito listing kept Baker Beach, which is often genuinely its
+closest beach but is not its favorite.
+
+Groups with no favorite in the listing's market — trails anywhere, bakeries in
+Marin — are unaffected and still resolve to the plain minimum.
 
 ## Ways This Could Go Further
 
