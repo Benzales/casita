@@ -293,7 +293,7 @@ def _render_kv(L: Listing, walk_map, drive_map, drive_bakery) -> str:
     if is_marin and drive_map:
         from .walk import SF_CENTER as _SFC
         for label, anchors in [("trail", TRAILS), ("beach", BEACHES), ("bakery", BAKERIES)]:
-            b = preferred_or_nearest(drive_map, L.key, anchors)
+            b = preferred_or_nearest(drive_map, L, anchors)
             if b:
                 a, m = b
                 link = _anchor_link_html(a, origin=origin, mode="driving")
@@ -303,17 +303,17 @@ def _render_kv(L: Listing, walk_map, drive_map, drive_bakery) -> str:
             link = _anchor_link_html(_SFC[0], origin=origin, mode="driving")
             rows.append(row("to sf", f'{sf} min{DRIVE_SUFFIX} · {link}'))
     elif walk_map is not None:
-        np = preferred_or_nearest(walk_map, L.key, TRAILS)
+        np = preferred_or_nearest(walk_map, L, TRAILS)
         if np:
             a, m = np
             link = _anchor_link_html(a, origin=origin, mode="walking")
             rows.append(row("trail", f'{m} min{WALK_SUFFIX} · {link}', _walk_class(m)))
-        nb = preferred_or_nearest(walk_map, L.key, BEACHES)
+        nb = preferred_or_nearest(walk_map, L, BEACHES)
         if nb:
             a, m = nb
             link = _anchor_link_html(a, origin=origin, mode="walking")
             rows.append(row("beach", f'{m} min{WALK_SUFFIX} · {link}', _walk_class(m)))
-        nba = preferred_or_nearest(walk_map, L.key, BAKERIES)
+        nba = preferred_or_nearest(walk_map, L, BAKERIES)
         if nba:
             a, m = nba
             if m > 45 and drive_bakery:

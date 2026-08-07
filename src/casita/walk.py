@@ -15,8 +15,8 @@ read-only renders (issue #4).
 
 Each group collapses to one anchor for display and for the ranking brief.
 `nearest` is the plain minimum; `preferred_or_nearest` is what callers should
-use — it names the household's favorite when the favorite is close enough
-that the ranker cannot tell the two apart.
+use — it names the favorite for the listing's market (SF or Marin) when that
+favorite is close enough that the ranker cannot tell the two apart.
 
 Cached rows record their `source`. An 'api' row is final. A 'haversine' row
 is only a straight-line guess, so it is re-fetched once the Routes API is
@@ -35,6 +35,13 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent.parent / ".env")
 
 
+# The two markets this search covers. Preferences are stated per market, so
+# anchors carry the markets that prefer them and the selector asks the listing
+# which market it is in.
+SF = "sf"
+MARIN = "marin"
+
+
 @dataclass(frozen=True)
 class Anchor:
     name: str
@@ -48,27 +55,34 @@ class Anchor:
     # Google Places place_id — drives the maps deep-link to the actual place
     # panel (reviews/hours/photos) rather than a generic search.
     place_id: str | None = None
-    # The household's stated favorite within its group (see the PREFERENCES
-    # block in llm.py). Only breaks ties inside a distance bucket — see
-    # preferred_or_nearest.
-    preferred: bool = False
+    # Markets that call this anchor a favorite (see the PREFERENCES block in
+    # llm.py). Scoped rather than a plain flag because the policy is scoped:
+    # Baker is the SF beach and Muir / Stinson are the Marin ones, so a
+    # Sausalito listing must not be handed Baker as its "preferred" beach.
+    # Only breaks ties inside a distance bucket — see preferred_or_nearest.
+    preferred_in: tuple[str, ...] = ()
 
 
-# preferred=True marks the beaches the ranking prompt calls out by name:
-# Baker in SF, Muir / Stinson in Marin.
+# preferred_in marks the beaches the ranking prompt calls out by name, in the
+# market it names them for: Baker for SF listings, Muir / Stinson for Marin.
+# From Sausalito, Baker is often the closest beach — but it is not the Marin
+# favorite, and it does not get to borrow the tie-break that belongs to Muir.
 BEACHES: list[Anchor] = [
-    Anchor("Baker Beach",   "Baker Beach",   37.7935, -122.4836, place_id="ChIJp_hAi_yGhYARGdXAfU1rPYs", preferred=True),
+    Anchor("Baker Beach",   "Baker Beach",   37.7935, -122.4836, place_id="ChIJp_hAi_yGhYARGdXAfU1rPYs", preferred_in=(SF,)),
     Anchor("China Beach",   "China Beach",   37.7895, -122.4910, place_id="ChIJDSFWGgCHhYAR3kcTq2vIdVQ"),
     Anchor("Ocean Beach",   "Ocean Beach",   37.7693, -122.5117, place_id="ChIJY8btaZSHhYAR_GctC494Hoo"),
-    Anchor("Muir Beach",    "Muir Beach",    37.8607, -122.5760, place_id="ChIJ7zeudX6FhYARq7-NVf7dhgk", preferred=True),
-    Anchor("Stinson Beach", "Stinson Beach", 37.9006, -122.6446, place_id="ChIJLZ_NrZKThYARujlCxy63w78", preferred=True),
+    Anchor("Muir Beach",    "Muir Beach",    37.8607, -122.5760, place_id="ChIJ7zeudX6FhYARq7-NVf7dhgk", preferred_in=(MARIN,)),
+    Anchor("Stinson Beach", "Stinson Beach", 37.9006, -122.6446, place_id="ChIJLZ_NrZKThYARujlCxy63w78", preferred_in=(MARIN,)),
 ]
 
 BAKERIES: list[Anchor] = [
     # Curated via Places API. SF threshold: ≥4.7★ AND ≥1,500 reviews. Marin
     # threshold: ≥4.5★ AND ≥100 reviews. Bakeries + cafes-with-pastries only.
     # place_id values drive the maps deep-link to the actual place panel.
-    Anchor("Arsicault Bakery (Inner Richmond)",  "Arsicault",     37.7834, -122.4593, 4.8, 3148, "ChIJJ09d9DmHhYARkrToDt9JCy8", preferred=True),
+    # Arsicault is the SF favorite. The prompt states no Marin favorite — the
+    # Marin bar is deliberately "don't over-penalize", not a pick — so Marin
+    # bakery rows stay on plain nearest rather than inventing one here.
+    Anchor("Arsicault Bakery (Inner Richmond)",  "Arsicault",     37.7834, -122.4593, 4.8, 3148, "ChIJJ09d9DmHhYARkrToDt9JCy8", preferred_in=(SF,)),
     # Cinderella dropped — too close to Arsicault and a notch below.
     Anchor("b. patisserie (Lower Pac Heights)",  "b. patisserie", 37.7878, -122.4408, 4.7, 2870, "ChIJ59WgYcmAhYARu5gLD0FVpw4"),
     Anchor("Arizmendi Bakery (Inner Sunset)",    "Arizmendi",     37.7634, -122.4664, 4.7, 1972, "ChIJMdUfNVyHhYAR7pvCohDZC70"),
@@ -405,6 +419,17 @@ def is_marin(L) -> bool:
     return L.lat is not None and L.lng is not None and L.lat > 37.84
 
 
+def market_of(L) -> str:
+    """Which market's stated preferences apply to this listing.
+
+    Derived from the same north-of-37.84 test that decides walk-vs-drive
+    routing, so an anchor's market can never disagree with the mode the card
+    is rendering. A listing without coordinates is never routed at all; it
+    falls out as SF and nothing looks at it.
+    """
+    return MARIN if is_marin(L) else SF
+
+
 def populate_drive_for_marin(listings) -> dict[tuple[str, str], int]:
     """For Marin listings, compute DRIVE time to every SF anchor (trails,
     beaches, bakeries, SF center). Returns {(listing.key, anchor.name): minutes}.
@@ -438,7 +463,7 @@ def populate_drive_for_bakeries(listings, drive_map=None):
     for L in listings:
         if not is_marin(L):
             continue
-        best = preferred_or_nearest(drive_map, L.key, BAKERIES)
+        best = preferred_or_nearest(drive_map, L, BAKERIES)
         if best:
             out[L.key] = best
     return out
@@ -506,28 +531,35 @@ def distance_bucket(minutes: int | None, *, sweet_spot: int = 10) -> int | None:
 
 def preferred_or_nearest(
     travel_map: dict[tuple[str, str], int],
-    listing_key: str,
+    listing,
     anchors: list[Anchor],
     *,
     sweet_spot: int = 10,
 ) -> tuple[Anchor, int] | None:
     """The anchor to name for this group — nearest, unless a favorite ties it.
 
-    The household has favorites (Baker, Arsicault) that plain `nearest` can
-    never surface: one minute in China Beach's favor hides Baker from the
-    card, the detail page, and the ranking brief alike. So a preferred anchor
-    wins when it lands in the same distance bucket as the closest one — a tie
-    the ranker itself already scores identically.
+    The household has favorites (Baker in SF, Muir / Stinson in Marin,
+    Arsicault in SF) that plain `nearest` can never surface: one minute in
+    China Beach's favor hides Baker from the card, the detail page, and the
+    ranking brief alike. So a preferred anchor wins when it lands in the same
+    distance bucket as the closest one — a tie the ranker itself already
+    scores identically.
 
     A real distance advantage is never overridden: if the closest anchor sits
-    in a strictly better bucket, it stays. Groups with no preferred member
-    (trails) behave exactly like `nearest`.
+    in a strictly better bucket, it stays. Groups with no favorite in this
+    listing's market — trails anywhere, bakeries in Marin — behave exactly
+    like `nearest`.
 
-    Works on any map keyed by (listing key, anchor name), so drive-time Marin
-    listings get the same treatment against their own favorites.
+    Takes the listing rather than its key because the favorites are stated per
+    market and the market comes from the listing's coordinates. Every caller
+    already has the listing in hand, and deriving the market here means it
+    cannot drift from the walk-vs-drive choice the same caller just made.
+    Works on any map keyed by (listing key, anchor name), so drive-routed
+    Marin listings get the same treatment against their own favorites.
     """
-    best = nearest(travel_map, listing_key, anchors)
-    if best is None or best[0].preferred:
+    market = market_of(listing)
+    best = nearest(travel_map, listing.key, anchors)
+    if best is None or market in best[0].preferred_in:
         return best
     bucket = distance_bucket(best[1], sweet_spot=sweet_spot)
     if bucket is None:
@@ -537,8 +569,10 @@ def preferred_or_nearest(
         return best
     ties: list[tuple[Anchor, int]] = []
     for a in anchors:
-        m = travel_map.get((listing_key, a.name))
-        if a.preferred and m is not None and distance_bucket(m, sweet_spot=sweet_spot) == bucket:
+        m = travel_map.get((listing.key, a.name))
+        if market not in a.preferred_in or m is None:
+            continue
+        if distance_bucket(m, sweet_spot=sweet_spot) == bucket:
             ties.append((a, m))
     # More than one favorite can tie (Muir and Stinson both do, from Marin);
     # the closer favorite gets the row.

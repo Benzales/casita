@@ -288,7 +288,7 @@ def build_listing_report(path: Path, listing: Listing) -> ListingReport:
             if not same_mode:
                 continue
             minutes = {(listing.key, r.anchor.name): r.minutes for r in same_mode}
-            chosen = walk.preferred_or_nearest(minutes, listing.key, group_anchors)
+            chosen = walk.preferred_or_nearest(minutes, listing, group_anchors)
             for r in same_mode:
                 r.on_card = r.anchor.name == chosen[0].name
         found.sort(key=lambda r: (r.mode, r.minutes))

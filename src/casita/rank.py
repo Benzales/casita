@@ -68,8 +68,8 @@ def score(listing: Listing, walk_map: dict | None = None) -> int:
         # is identical to the plain minimum's — using it here keeps scoring,
         # the card, and the ranking brief talking about the same anchor.
         from .walk import BEACHES, PRESIDIO_GATES, preferred_or_nearest
-        np = preferred_or_nearest(walk_map, listing.key, PRESIDIO_GATES)
-        nb = preferred_or_nearest(walk_map, listing.key, BEACHES)
+        np = preferred_or_nearest(walk_map, listing, PRESIDIO_GATES)
+        nb = preferred_or_nearest(walk_map, listing, BEACHES)
         if np:
             s += _walk_bonus(np[1], sweet_spot=10) * 2  # weighted ×2 — stated priority
         if nb:
